@@ -7,6 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="صرافی">
+<meta name="author" content="Ahmad Rezazadeh">
 <title>صرافی — دفتر ارز</title>
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon-32.png">
@@ -102,9 +103,9 @@ tr:last-child td{border-bottom:0}td small{display:block;font-size:12px;color:var
 .seg.cur{margin-top:16px}
 .seg button.on{background:var(--pri);color:var(--pri-t)}
 /* sheet */
-.ov{position:fixed;inset:0;background:rgba(8,14,26,.5);display:none;align-items:flex-end;justify-content:center;z-index:50}
+.ov{position:fixed;inset:0;background:rgba(8,14,26,.5);display:none;align-items:flex-end;justify-content:center;z-index:80}
 .ov.on{display:flex}
-.sheet{background:var(--paper);width:100%;max-width:560px;max-height:90vh;overflow-y:auto;border-radius:22px 22px 0 0;padding:18px 18px calc(22px + var(--sb));animation:up .22s ease-out}
+.sheet{background:var(--paper);width:100%;max-width:560px;max-height:90vh;overflow-y:auto;border-radius:22px 22px 0 0;padding:18px 18px calc(28px + var(--sb));position:relative;z-index:1;animation:up .22s ease-out}
 @keyframes up{from{transform:translateY(24px);opacity:.4}to{transform:none;opacity:1}}
 .sh-h{display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:12px;gap:10px}
 .sh-h h2{font-size:18px;font-weight:800}.sh-h p{font-size:12.5px;color:var(--t2)}
@@ -128,7 +129,7 @@ tr:last-child td{border-bottom:0}td small{display:block;font-size:12px;color:var
 .tabs button.on{color:var(--t1);font-weight:800}
 .tabs button.on svg{stroke:var(--brass)}
 #toast{position:fixed;bottom:calc(92px + var(--sb));left:50%;transform:translate(-50%,20px);background:var(--ink);color:#fff;padding:10px 18px;border-radius:12px;
-  font-size:13.5px;font-weight:600;opacity:0;pointer-events:none;transition:.25s;z-index:60;max-width:90vw;text-align:center}
+  font-size:13.5px;font-weight:600;opacity:0;pointer-events:none;transition:.25s;z-index:90;max-width:90vw;text-align:center}
 #toast.on{opacity:1;transform:translate(-50%,0)}
 html[data-theme="dark"] #toast{background:#2A3A5C}
 body.sheet-open{overflow:hidden}
@@ -150,6 +151,16 @@ input:not([type=checkbox]):not([type=radio]):not([type=file]),select,textarea{fo
 .rb-in{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;margin-top:10px}.rb-in .btn{margin:0;padding:0 18px}
 .rb-in input{width:100%;padding:11px 12px;border-radius:12px;border:1.5px solid var(--line);background:var(--paper);color:var(--t1);font-size:16px}
 .rb-warn{margin:10px 0 0;font-size:13px;font-weight:700;color:var(--warn)}
+.app-foot{text-align:center;font-size:11.5px;color:var(--t3);margin:26px auto 6px;max-width:560px;padding:0 16px;opacity:.8;letter-spacing:.2px}
+.credit{text-align:center;font-size:12px;color:var(--t3);margin-top:16px;padding-top:12px;border-top:1px solid var(--line);letter-spacing:.2px}
+.lock-ov{position:fixed;inset:0;background:var(--paper);z-index:100;display:none;align-items:center;justify-content:center;padding:24px}
+.lock-ov.on{display:flex}
+.lock-box{width:100%;max-width:340px;background:var(--card);border:1px solid var(--line);border-radius:var(--r1);padding:24px 20px;text-align:center}
+.lock-box img{width:54px;height:54px;border-radius:14px;margin-bottom:10px;box-shadow:0 4px 12px rgba(0,0,0,.22)}
+.lock-box h2{font-size:19px;font-weight:800;margin-bottom:4px}
+.lock-box p{font-size:13px;color:var(--t2);margin-bottom:16px}
+.lock-box input{width:100%;padding:12px;border-radius:12px;border:1.5px solid var(--line);background:var(--paper);color:var(--t1);font-size:18px;text-align:center;letter-spacing:4px;outline:none}
+.lock-box input:focus{border-color:var(--brass)}
 </style>
 </head>
 <body>
@@ -161,6 +172,7 @@ input:not([type=checkbox]):not([type=radio]):not([type=file]),select,textarea{fo
   <button class="ibtn" onclick="openSettings()" aria-label="تنظیمات"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 00.3 1.8l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.8-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 11-4 0v-.1a1.7 1.7 0 00-1.1-1.5 1.7 1.7 0 00-1.8.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.8 1.7 1.7 0 00-1.5-1H3a2 2 0 110-4h.1a1.7 1.7 0 001.5-1.1 1.7 1.7 0 00-.3-1.8l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.8.3H9a1.7 1.7 0 001-1.5V3a2 2 0 114 0v.1a1.7 1.7 0 001 1.5 1.7 1.7 0 001.8-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.8V9a1.7 1.7 0 001.5 1H21a2 2 0 110 4h-.1a1.7 1.7 0 00-1.5 1z"/></svg></button>
 </header>
 <main id="view"></main>
+<footer class="app-foot" dir="ltr">Creator : Ahmad Rezazadeh</footer>
 <nav class="tabs"><div>
   <button data-t="home" onclick="go('home')"><svg viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/></svg>خانه</button>
   <button data-t="deals" onclick="go('deals')"><svg viewBox="0 0 24 24"><path d="M17 3l4 4-4 4M21 7H9M7 21l-4-4 4-4M3 17h12"/></svg>معاملات</button>
@@ -170,6 +182,17 @@ input:not([type=checkbox]):not([type=radio]):not([type=file]),select,textarea{fo
 </div></nav>
 <div id="ov" class="ov" onclick="if(event.target===this)closeSheet()"><div class="sheet" id="sheet" role="dialog" aria-modal="true"></div></div>
 <div id="toast" role="status" aria-live="polite"></div>
+<div id="lock-ov" class="lock-ov" role="dialog" aria-modal="true" aria-label="قفل برنامه">
+  <div class="lock-box">
+    <img src="icon-192.png" alt="">
+    <h2>صرافی قفل است</h2>
+    <p>رمز ورود برنامه را وارد کنید</p>
+    <input id="lock-in" type="password" inputmode="numeric" autocomplete="off" placeholder="••••" onkeydown="if(event.key==='Enter')unlockApp()">
+    <button class="btn pri" onclick="unlockApp()">باز کردن</button>
+    <p id="lock-err" class="owe" style="display:none"></p>
+    <button class="btn" style="margin-top:14px;font-size:12.5px" onclick="resetLockOnly()">فراموشی رمز؟ (حذف قفل و توکن دستگاه)</button>
+  </div>
+</div>
 <script>
 'use strict';
 // ============================================================
@@ -182,7 +205,7 @@ input:not([type=checkbox]):not([type=radio]):not([type=file]),select,textarea{fo
 //         • revaluation is never income.
 // All internal months are 0-based.
 // ============================================================
-const APP_VERSION='v2.2';
+const APP_VERSION='v2.3';
 const FA='۰۱۲۳۴۵۶۷۸۹';
 const MFA=['فروردین','اردیبهشت','خرداد','تیر','مرداد','شهریور','مهر','آبان','آذر','دی','بهمن','اسفند'];
 const WD=['یکشنبه','دوشنبه','سه‌شنبه','چهارشنبه','پنجشنبه','جمعه','شنبه'];
@@ -356,9 +379,13 @@ async function loadState(){
   if(raw&&!(raw.v>=2)){try{await dbSet('state_v1_backup',JSON.parse(JSON.stringify(raw)));}catch(e){}}
   ST=normalize(raw);if(raw&&!(raw.v>=2))await sv();
 }
-let UNDO=null;
-async function sv(){const snap=JSON.parse(JSON.stringify(ST));try{await dbSet('state',snap);}catch(e){try{localStorage.setItem('sarafi_state',JSON.stringify(snap));}catch(_){ntf('ذخیره انجام نشد');}}
-  if(typeof ghSchedule==='function')ghSchedule();if(typeof schedulePublish==='function')schedulePublish();}
+let UNDO=null,saveQueue=Promise.resolve();
+function sv(){
+  const snap=JSON.parse(JSON.stringify(ST));
+  const run=saveQueue.then(async()=>{try{await dbSet('state',snap);}catch(e){try{localStorage.setItem('sarafi_state',JSON.stringify(snap));}catch(_){ntf('ذخیره انجام نشد');}}});
+  saveQueue=run.catch(()=>{});
+  return run.then(()=>{if(typeof ghSchedule==='function')ghSchedule();if(typeof schedulePublish==='function')schedulePublish();});
+}
 async function commit(fn,msg){const before=JSON.stringify(ST);try{fn();}catch(e){ntf(e.message);return false;}UNDO=before;await sv();closeSheet();render();ntf(msg,true);return true;}
 async function undo(){if(!UNDO)return;ST=normalize(JSON.parse(UNDO));UNDO=null;await sv();render();ntf('بازگردانی شد');}
 function ntf(m,canUndo){const t=$('toast');t.innerHTML=esc(m)+(canUndo?' <button onclick="undo()" style="margin-inline-start:10px;background:none;border:0;color:inherit;font:inherit;font-weight:800;text-decoration:underline">↶ بازگردانی</button>':'');
@@ -677,10 +704,13 @@ function openSettings(){const s=ST.settings;const hasUsd=multi()&&!s.usd;openShe
   <label class="f" style="display:flex;align-items:center;gap:10px"><input type="checkbox" id="st_usd" style="width:20px;height:20px"${s.usd?' checked':''}><span style="margin:0">دلار هم دارم (یورو همیشه فعال است)</span></label>
   ${hasUsd?'<p class="dim">دلار ثبت‌شده دارید؛ تا وقتی رکورد دلاری هست نمایش داده می‌شود.</p>':''}
   <button class="btn pri" onclick="saveSettings()">ذخیره</button>
+  <div class="divider"></div><h3 class="sec m0">امنیت و قفل برنامه</h3><p class="dim">${pinEnabled()?'فعال — توکن GitHub روی این دستگاه رمزنگاری شده است':'غیرفعال — برای محافظت از دسترسی و رمزنگاری توکن، رمز بگذارید'}</p>
+  ${pinEnabled()?`<div class="acts"><button class="btn" onclick="lockNow()">قفل سریع</button><button class="btn" onclick="openPinSheet()">تغییر / حذف رمز</button></div>`:`<button class="btn" onclick="openPinSheet()">تنظیم رمز ورود</button>`}
   <div class="divider"></div><h3 class="sec m0">پشتیبان GitHub (بدون VPN)</h3><p class="dim" id="gh-status">${ghStatusText()}</p><button class="btn" onclick="openGhSheet()">تنظیم پشتیبان GitHub</button>
   <div class="divider"></div><h3 class="sec m0">اتصال به «سرمایه»</h3><p class="dim">${!ghOn()?'نیاز به پشتیبان GitHub دارد':bridgeReady()?'فعال — ارزش خالص ارز برای حساب «ارز» و خرج‌های ارزی به‌عنوان هزینه به سرمایه ارسال می‌شود':'منتظر ثبت موجودی اولیه یا اولین معاملهٔ تأییدشده'}</p>
   <div class="divider"></div><h3 class="sec m0">فایل پشتیبان</h3><div class="acts"><button class="btn" onclick="doBackup()">تهیهٔ فایل پشتیبان</button>
-  <label class="btn" style="position:relative">بازیابی از فایل<input type="file" accept=".json,application/json" onchange="restoreFile(this)" style="position:absolute;inset:0;opacity:0"></label></div>`);}
+  <label class="btn" style="position:relative">بازیابی از فایل<input type="file" accept=".json,application/json" onchange="restoreFile(this)" style="position:absolute;inset:0;opacity:0"></label></div>
+  <p class="credit" dir="ltr">Creator : Ahmad Rezazadeh</p>`);}
 async function saveSettings(){ST.settings.theme=val('st_th');ST.settings.usd=!!($('st_usd')&&$('st_usd').checked);if(!multi())ST.settings.cur='EUR';applyTheme();await sv();closeSheet();render();ntf('ذخیره شد');}
 async function downloadOrShare(text,name,mime,title){const file=new File([text],name,{type:mime});
   if(navigator.canShare&&navigator.canShare({files:[file]})){try{await navigator.share({files:[file],title});return true;}catch(e){if(e.name==='AbortError')return false;}}
@@ -693,10 +723,16 @@ async function boot(){
   if(navigator.storage&&navigator.storage.persist)navigator.storage.persist().catch(()=>{});
   await loadState();applyTheme();
   if(window.matchMedia)matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>{if(ST.settings.theme==='auto')applyTheme();});
-  const t=today();$('hdate').textContent=`${t.wd||''} ${fmtD(t)}`;render();
-  setTimeout(()=>{if(ghOn()&&(Date.now()-(+localStorage.getItem(GH_LAST)||0))>6*3600e3)ghBackup(true);},6000);
-  setTimeout(()=>{if(ghOn()){fetchSfInbox();publishStatus().catch(()=>{});}},3000);
-  document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&ghOn())fetchSfInbox();});
+  const t=today();$('hdate').textContent=`${t.wd||''} ${fmtD(t)}`;
+  if(pinEnabled()){
+    __appLocked=true;$('view').innerHTML='';$('lock-ov').classList.add('on');
+    setTimeout(()=>{const i=$('lock-in');if(i)i.focus();},50);
+  }else{
+    render();
+    setTimeout(()=>{if(ghOn()&&(Date.now()-(+localStorage.getItem(GH_LAST)||0))>6*3600e3)ghBackup(true);},6000);
+    setTimeout(()=>{if(ghOn()){fetchSfInbox();publishStatus().catch(()=>{});}},3000);
+  }
+  document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&!__appLocked&&ghOn())fetchSfInbox();});
   if('serviceWorker' in navigator&&location.protocol.startsWith('http'))navigator.serviceWorker.register('sw.js').catch(()=>{});
 }
 document.addEventListener('keydown',e=>{if(e.key==='Escape')closeSheet();});
@@ -708,49 +744,160 @@ if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',
 // Same repo/token as «سرمایه» works (different file). Config is device-only
 // (localStorage) — never inside ST or any backup. Each backup = one commit.
 // ============================================================
-const GH_KEY='sarafi_gh_cfg',GH_LAST='sarafi_gh_last',GH_SHA='sarafi_gh_sha',GH_CONFLICT='sarafi_gh_conflict',GH_FILE='sarafi-backup.json';
-let ghTimer=null,ghBusy=false;
-function ghCfg(){try{return JSON.parse(localStorage.getItem(GH_KEY)||'{}')||{};}catch(e){return{};}}
+const GH_KEY='sarafi_gh_cfg',GH_LAST='sarafi_gh_last',GH_SHA='sarafi_gh_sha',GH_CONFLICT='sarafi_gh_conflict',GH_FILE='sarafi-backup.json',PIN_KEY='sarafi_pin';
+let ghTimer=null,ghBusy=false,ghQueue=Promise.resolve(),__appLocked=false,__pinWrapKey=null,__ghSecretCache=null;
+function ghRun(fn){const p=ghQueue.then(fn,fn);ghQueue=p.catch(()=>{});return p;}
+function pinCfg(){try{const p=JSON.parse(localStorage.getItem(PIN_KEY)||'null');return p&&p.hash?p:null;}catch(e){return null;}}
+function pinEnabled(){return !!pinCfg();}
+async function pinDeriveHash(pin,saltB64){
+  const km=await crypto.subtle.importKey('raw',new TextEncoder().encode(normDigits(pin)),{name:'PBKDF2'},false,['deriveBits']);
+  const bits=await crypto.subtle.deriveBits({name:'PBKDF2',salt:s2b(saltB64),iterations:200000,hash:'SHA-256'},km,256);
+  return b2s(bits);
+}
+async function pinDeriveWrapKey(pin,wrapSaltB64){
+  const km=await crypto.subtle.importKey('raw',new TextEncoder().encode(normDigits(pin)),{name:'PBKDF2'},false,['deriveKey']);
+  return crypto.subtle.deriveKey({name:'PBKDF2',salt:s2b(wrapSaltB64),iterations:200000,hash:'SHA-256'},km,{name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+}
+function ghRawCfg(){try{return JSON.parse(localStorage.getItem(GH_KEY)||'{}')||{};}catch(e){return{};}}
+function ghCfg(){
+  if(__appLocked)return{};
+  const raw=ghRawCfg();
+  if(raw&&raw.enc){const sec=__ghSecretCache||{};return{owner:raw.owner||'',repo:raw.repo||'',token:sec.token||'',pass:sec.pass||''};}
+  return raw;
+}
+async function persistGhCfg(c){
+  const clean={owner:c.owner||'',repo:c.repo||''};
+  __ghSecretCache={token:c.token||'',pass:c.pass||''};
+  if(pinEnabled()&&__pinWrapKey&&crypto&&crypto.subtle){
+    const iv=crypto.getRandomValues(new Uint8Array(12));
+    const ct=await crypto.subtle.encrypt({name:'AES-GCM',iv},__pinWrapKey,new TextEncoder().encode(JSON.stringify(__ghSecretCache)));
+    localStorage.setItem(GH_KEY,JSON.stringify({...clean,enc:{v:1,iv:b2s(iv),data:b2s(ct)}}));
+  }else{
+    localStorage.setItem(GH_KEY,JSON.stringify({...clean,token:c.token||'',pass:c.pass||''}));
+  }
+}
+async function unlockGhSecrets(wrapKey){
+  const raw=ghRawCfg();
+  if(raw&&raw.enc&&wrapKey){
+    try{
+      const pt=await crypto.subtle.decrypt({name:'AES-GCM',iv:s2b(raw.enc.iv)},wrapKey,s2b(raw.enc.data));
+      const sec=JSON.parse(new TextDecoder().decode(pt));
+      __ghSecretCache={token:sec.token||'',pass:sec.pass||''};
+    }catch(e){__ghSecretCache=null;}
+  }else if(raw&&(raw.token||raw.pass)&&wrapKey&&pinEnabled()){
+    await persistGhCfg(raw);
+  }
+}
+function openPinSheet(){
+  const on=pinEnabled();
+  openSheet(`${sheetHead(on?'تغییر / حذف رمز ورود':'تنظیم رمز ورود','محافظت از اپ و رمزنگاری توکن GitHub روی این دستگاه')}
+  ${on?field('رمز فعلی',`<input id="pin_cur" type="password" inputmode="numeric" autocomplete="off">`):''}
+  ${field(on?'رمز جدید (برای تغییر)':'رمز ورود (حداقل ۴ کاراکتر یا رقم)',`<input id="pin_new" type="password" inputmode="numeric" autocomplete="off">`)}
+  ${field('تکرار رمز جدید',`<input id="pin_new2" type="password" inputmode="numeric" autocomplete="off">`)}
+  <button class="btn pri" onclick="savePin()">${on?'تغییر رمز':'فعال‌سازی قفل'}</button>
+  ${on?`<button class="btn danger" onclick="disablePin()">حذف قفل برنامه</button>`:''}
+  <button class="btn" onclick="openSettings()">بازگشت</button>`);
+}
+async function savePin(){
+  const cfg=pinCfg();const prevGh=ghCfg();
+  if(cfg){const cur=normDigits(val('pin_cur'));if(!cur)return errIn('pin_cur','رمز فعلی را وارد کنید');
+    if(await pinDeriveHash(cur,cfg.salt)!==cfg.hash)return errIn('pin_cur','رمز فعلی اشتباه است');}
+  const p1=normDigits(val('pin_new')).trim(),p2=normDigits(val('pin_new2')).trim();
+  if(p1.length<4)return errIn('pin_new','رمز باید حداقل ۴ کاراکتر باشد');
+  if(p1!==p2)return errIn('pin_new2','تکرار رمز مطابقت ندارد');
+  const salt=b2s(crypto.getRandomValues(new Uint8Array(16))),wrapSalt=b2s(crypto.getRandomValues(new Uint8Array(16)));
+  const hash=await pinDeriveHash(p1,salt);const wk=await pinDeriveWrapKey(p1,wrapSalt);
+  localStorage.setItem(PIN_KEY,JSON.stringify({v:1,salt,wrapSalt,hash}));
+  __pinWrapKey=wk;
+  if(prevGh&&(prevGh.owner||prevGh.token))await persistGhCfg(prevGh);
+  closeSheet();render();ntf('قفل برنامه فعال شد');
+}
+async function disablePin(){
+  const cfg=pinCfg();if(!cfg)return;
+  const cur=normDigits(val('pin_cur'));if(!cur)return errIn('pin_cur','رمز فعلی را وارد کنید');
+  if(await pinDeriveHash(cur,cfg.salt)!==cfg.hash)return errIn('pin_cur','رمز فعلی اشتباه است');
+  const prevGh=ghCfg();
+  localStorage.removeItem(PIN_KEY);__pinWrapKey=null;
+  if(prevGh&&(prevGh.owner||prevGh.token))await persistGhCfg(prevGh);
+  closeSheet();render();ntf('قفل برنامه حذف شد');
+}
+function lockNow(){
+  if(!pinEnabled())return;
+  closeSheet();__appLocked=true;__pinWrapKey=null;__ghSecretCache=null;$('view').innerHTML='';
+  const errEl=$('lock-err');if(errEl)errEl.style.display='none';
+  $('lock-in').value='';$('lock-ov').classList.add('on');
+  setTimeout(()=>{const i=$('lock-in');if(i)i.focus();},50);
+}
+async function unlockApp(){
+  const pin=normDigits(val('lock-in'));const cfg=pinCfg();const errEl=$('lock-err');
+  if(!cfg||!pin){if(errEl){errEl.textContent='رمز را وارد کنید';errEl.style.display='block';}return;}
+  try{
+    const h=await pinDeriveHash(pin,cfg.salt);
+    if(h!==cfg.hash){if(errEl){errEl.textContent='رمز اشتباه است';errEl.style.display='block';}$('lock-in').value='';$('lock-in').focus();return;}
+    __pinWrapKey=await pinDeriveWrapKey(pin,cfg.wrapSalt);
+    await unlockGhSecrets(__pinWrapKey);
+    __appLocked=false;if(errEl)errEl.style.display='none';$('lock-in').value='';$('lock-ov').classList.remove('on');render();
+    if(ghOn()){
+      setTimeout(()=>{if(!__appLocked&&ghOn()&&(Date.now()-(+localStorage.getItem(GH_LAST)||0))>6*3600e3)ghBackup(true);},6000);
+      setTimeout(()=>{if(!__appLocked&&ghOn()){fetchSfInbox();publishStatus().catch(()=>{});}},3000);
+    }
+  }catch(e){if(errEl){errEl.textContent='خطا در بررسی رمز';errEl.style.display='block';}}
+}
+function resetLockOnly(){
+  if(!confirm('قفل برنامه و تنظیمات GitHub روی این دستگاه حذف می‌شود؛ داده‌های دفتر ارز در این دستگاه حفظ می‌ماند. ادامه؟'))return;
+  localStorage.removeItem(PIN_KEY);localStorage.removeItem(GH_KEY);localStorage.removeItem(GH_LAST);localStorage.removeItem(GH_SHA);localStorage.removeItem(GH_CONFLICT);
+  __appLocked=false;__pinWrapKey=null;__ghSecretCache=null;$('lock-in').value='';$('lock-ov').classList.remove('on');render();ntf('قفل و توکن دستگاه حذف شد');
+}
 function ghOn(){const c=ghCfg();return !!(c.owner&&c.repo&&c.token);}
 const b2s=b=>{let s='';const u=new Uint8Array(b);for(let i=0;i<u.length;i+=32768)s+=String.fromCharCode.apply(null,u.subarray(i,i+32768));return btoa(s);};
 const s2b=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
-async function ghKey(pass,salt,use){const km=await crypto.subtle.importKey('raw',new TextEncoder().encode(pass),{name:'PBKDF2'},false,['deriveKey']);
-  return crypto.subtle.deriveKey({name:'PBKDF2',salt,iterations:50000,hash:'SHA-256'},km,{name:'AES-GCM',length:256},false,[use]);}
+async function ghKey(pass,salt,use,iter){const km=await crypto.subtle.importKey('raw',new TextEncoder().encode(pass),{name:'PBKDF2'},false,['deriveKey']);
+  return crypto.subtle.deriveKey({name:'PBKDF2',salt,iterations:iter||600000,hash:'SHA-256'},km,{name:'AES-GCM',length:256},false,[use]);}
 async function ghEnc(obj,pass){const salt=crypto.getRandomValues(new Uint8Array(16)),iv=crypto.getRandomValues(new Uint8Array(12));
-  const ct=await crypto.subtle.encrypt({name:'AES-GCM',iv},await ghKey(pass,salt,'encrypt'),new TextEncoder().encode(JSON.stringify(obj)));
-  return{sarafiEnc:1,salt:b2s(salt),iv:b2s(iv),data:b2s(ct)};}
-async function ghDec(e,pass){const pt=await crypto.subtle.decrypt({name:'AES-GCM',iv:s2b(e.iv)},await ghKey(pass,s2b(e.salt),'decrypt'),s2b(e.data));return JSON.parse(new TextDecoder().decode(pt));}
+  const ct=await crypto.subtle.encrypt({name:'AES-GCM',iv},await ghKey(pass,salt,'encrypt',600000),new TextEncoder().encode(JSON.stringify(obj)));
+  return{sarafiEnc:2,salt:b2s(salt),iv:b2s(iv),data:b2s(ct)};}
+async function ghDec(e,pass){const iter=e.sarafiEnc>=2?600000:50000;
+  const pt=await crypto.subtle.decrypt({name:'AES-GCM',iv:s2b(e.iv)},await ghKey(pass,s2b(e.salt),'decrypt',iter),s2b(e.data));
+  return JSON.parse(new TextDecoder().decode(pt));}
 function ghFetch(path,opt){const c=ghCfg();opt=opt||{};
   const h={'Authorization':'Bearer '+c.token,'Accept':opt.accept||'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'};if(opt.body)h['Content-Type']='application/json';
-  return fetch('https://api.github.com/repos/'+encodeURIComponent(c.owner)+'/'+encodeURIComponent(c.repo)+path,{method:opt.method||'GET',cache:'no-store',headers:h,body:opt.body});}
+  const ctrl=new AbortController();const tm=setTimeout(()=>ctrl.abort(),15000);
+  return fetch('https://api.github.com/repos/'+encodeURIComponent(c.owner)+'/'+encodeURIComponent(c.repo)+path,{method:opt.method||'GET',cache:'no-store',headers:h,body:opt.body,signal:ctrl.signal}).finally(()=>clearTimeout(tm));}
 function ghErr(r){return r.status===401?'توکن نامعتبر یا منقضی است':r.status===403?'توکن اجازهٔ نوشتن در این ریپو را ندارد':r.status===404?'ریپو پیدا نشد یا توکن به آن دسترسی ندارد':'خطای GitHub ('+r.status+')';}
-async function ghBackup(silent){
-  if(!ghOn()||ghBusy)return false;ghBusy=true;const c=ghCfg();
-  try{const payload=JSON.stringify(c.pass?await ghEnc(ST,c.pass):ST);
-    const knownSha=localStorage.getItem(GH_SHA)||'';let forceOverwrite=false;
-    for(let i=0;i<3;i++){
-      let sha;const g=await ghFetch('/contents/'+GH_FILE);if(g.ok)sha=(await g.json()).sha;else if(g.status!==404)throw new Error(ghErr(g));
-      if(i===0&&knownSha&&sha&&sha!==knownSha){
-        if(silent){localStorage.setItem(GH_CONFLICT,'1');const el=$('gh-status');if(el)el.textContent=ghStatusText();return false;}
-        if(!confirm('نسخهٔ GitHub از دستگاه دیگری تغییر کرده است. با نسخهٔ این دستگاه جایگزین شود؟'))return false;
-        forceOverwrite=true;
+function ghBackup(silent){
+  if(!ghOn()||__appLocked)return Promise.resolve(false);
+  return ghRun(async()=>{
+    if(!ghOn()||__appLocked||ghBusy)return false;ghBusy=true;
+    try{await saveQueue;
+      const hasData=!!(ST.started||ST.deals.length||ST.openings.length||ST.spends.length);
+      if(silent&&!hasData)return false;
+      const c=ghCfg();const payload=JSON.stringify(c.pass?await ghEnc(ST,c.pass):ST);
+      const knownSha=localStorage.getItem(GH_SHA)||'';let forceOverwrite=false;
+      for(let i=0;i<3;i++){
+        let sha;const g=await ghFetch('/contents/'+GH_FILE);if(g.ok)sha=(await g.json()).sha;else if(g.status!==404)throw new Error(ghErr(g));
+        if(i===0&&sha&&sha!==knownSha){
+          if(silent){localStorage.setItem(GH_CONFLICT,'1');const el=$('gh-status');if(el)el.textContent=ghStatusText();return false;}
+          if(!confirm('نسخهٔ GitHub از دستگاه دیگری تغییر کرده است. با نسخهٔ این دستگاه جایگزین شود؟'))return false;
+          forceOverwrite=true;
+        }
+        if(i>0&&sha&&sha!==knownSha&&!forceOverwrite){
+          localStorage.setItem(GH_CONFLICT,'1');const el=$('gh-status');if(el)el.textContent=ghStatusText();
+          if(!silent)ntf('تعارض نسخه در GitHub؛ دوباره تلاش کنید');return false;
+        }
+        const t=today();const p=await ghFetch('/contents/'+GH_FILE,{method:'PUT',body:JSON.stringify({message:`صرافی ${t.y}/${t.m+1}/${t.d} ${new Date().toTimeString().slice(0,5)} — ${APP_VERSION}`,content:b2s(new TextEncoder().encode(payload)),sha})});
+        if(p.ok){
+          const res=await p.json().catch(()=>null);const newSha=res&&res.content&&res.content.sha;
+          if(newSha)localStorage.setItem(GH_SHA,newSha);else localStorage.removeItem(GH_SHA);
+          localStorage.removeItem(GH_CONFLICT);localStorage.setItem(GH_LAST,String(Date.now()));
+          const el=$('gh-status');if(el)el.textContent=ghStatusText();
+          if(!silent)ntf('پشتیبان در GitHub ذخیره شد');return true;
+        }
+        if(p.status!==409&&p.status!==422)throw new Error(ghErr(p));
       }
-      if(i>0&&knownSha&&sha&&sha!==knownSha&&!forceOverwrite){
-        localStorage.setItem(GH_CONFLICT,'1');const el=$('gh-status');if(el)el.textContent=ghStatusText();
-        if(!silent)ntf('تعارض نسخه در GitHub؛ دوباره تلاش کنید');return false;
-      }
-      const t=today();const p=await ghFetch('/contents/'+GH_FILE,{method:'PUT',body:JSON.stringify({message:`صرافی ${t.y}/${t.m+1}/${t.d} ${new Date().toTimeString().slice(0,5)} — ${APP_VERSION}`,content:b2s(new TextEncoder().encode(payload)),sha})});
-      if(p.ok){
-        const res=await p.json().catch(()=>null);const newSha=res&&res.content&&res.content.sha;
-        if(newSha)localStorage.setItem(GH_SHA,newSha);else localStorage.removeItem(GH_SHA);
-        localStorage.removeItem(GH_CONFLICT);localStorage.setItem(GH_LAST,String(Date.now()));
-        const el=$('gh-status');if(el)el.textContent=ghStatusText();
-        if(!silent)ntf('پشتیبان در GitHub ذخیره شد');return true;
-      }
-      if(p.status!==409&&p.status!==422)throw new Error(ghErr(p));
-    }
-    throw new Error('تداخل هم‌زمان در GitHub؛ دوباره تلاش کنید');
-  }catch(e){if(!silent)ntf('پشتیبان GitHub: '+(e.message||'اتصال برقرار نشد'));return false;}finally{ghBusy=false;}}
+      throw new Error('تداخل هم‌زمان در GitHub؛ دوباره تلاش کنید');
+    }catch(e){if(!silent)ntf('پشتیبان GitHub: '+((e&&e.name==='AbortError')?'زمان اتصال تمام شد':(e.message||'اتصال برقرار نشد')));return false;}finally{ghBusy=false;}
+  });
+}
 // v1.1 — bridge with «سرمایه» (same private repo)
 async function ghFileRead(file){const g=await ghFetch('/contents/'+file);if(g.status===404)return{sha:null,data:null};if(!g.ok)throw new Error(ghErr(g));
   const j=await g.json();let data=null;try{data=JSON.parse(new TextDecoder().decode(s2b(j.content.replace(/\n/g,''))));}catch(e){}return{sha:j.sha,data};}
@@ -761,21 +908,28 @@ async function fetchSfInbox(){
     Object.values(items).forEach(it=>{if(!ST.bridgeDone[it.id]&&!ST.bridge.some(b=>b.id===it.id)){ST.bridge.push(it);n++;}});
     if(n){await sv();render();}return n;}catch(e){return 0;}
 }
-async function sfInboxRemove(id){
-  for(let i=0;i<3;i++){const {sha,data}=await ghFileRead('sarafi-inbox.json');if(!data||!data.items||!data.items[id])return true;delete data.items[id];
-    const p=await ghFileWrite('sarafi-inbox.json',data,'صندوق صرافی — ثبت شد',sha);if(p.ok)return true;if(p.status!==409&&p.status!==422)return false;}
-  return false;
+function sfInboxRemove(id){
+  if(!ghOn()||__appLocked)return Promise.resolve(false);
+  return ghRun(async()=>{
+    for(let i=0;i<3;i++){const {sha,data}=await ghFileRead('sarafi-inbox.json');if(!data||!data.items||!data.items[id])return true;delete data.items[id];
+      const p=await ghFileWrite('sarafi-inbox.json',data,'صندوق صرافی — ثبت شد',sha);if(p.ok)return true;if(p.status!==409&&p.status!==422)return false;}
+    return false;
+  });
 }
 let pubTimer=null;
-async function publishStatus(){
-  if(!ghOn()||!bridgeReady())return false;const by={};let value=0,cost=0;const sc={};
-  ['EUR','USD'].forEach(c=>{const v=vault(c);sc[c]=v.spendCost;if(!v.amt&&!v.cost)return;by[c]={amt:v.amt,mkt:v.mkt,value:v.value,cost:v.cost};value+=v.value;cost+=v.cost;});
-  const E=vault('EUR');
-  // v2: byCur + the spends (each at its average-cost toman) so «سرمایه» books them as expenses
-  const st={v:2,target:bridgeTarget(),eur:E.amt,mkt:E.mkt,value,cost,byCur:by,
-    spends:ST.spends.map(s=>({id:s.id,date:s.date,cur:s.cur,amt:s.amt,toman:sc[s.cur][s.id]||0,cat:s.cat,note:s.note})),ready:true,at:Date.now()};
-  for(let i=0;i<3;i++){const {sha}=await ghFileRead('sarafi-status.json');const p=await ghFileWrite('sarafi-status.json',st,'وضعیت صرافی',sha);if(p.ok){try{localStorage.setItem('sarafi_pub',JSON.stringify({at:st.at,target:st.target}));}catch(e){}if(typeof TAB!=='undefined'&&TAB==='vault')render();return true;}if(p.status!==409&&p.status!==422)return false;}
-  return false;
+function publishStatus(){
+  if(!ghOn()||__appLocked||!bridgeReady())return Promise.resolve(false);
+  return ghRun(async()=>{
+    if(!ghOn()||__appLocked||!bridgeReady())return false;
+    const by={};let value=0,cost=0;const sc={};
+    ['EUR','USD'].forEach(c=>{const v=vault(c);sc[c]=v.spendCost;if(!v.amt&&!v.cost)return;by[c]={amt:v.amt,mkt:v.mkt,value:v.value,cost:v.cost};value+=v.value;cost+=v.cost;});
+    const E=vault('EUR');
+    // v2: byCur + the spends (each at its average-cost toman) so «سرمایه» books them as expenses
+    const st={v:2,target:bridgeTarget(),eur:E.amt,mkt:E.mkt,value,cost,byCur:by,
+      spends:ST.spends.map(s=>({id:s.id,date:s.date,cur:s.cur,amt:s.amt,toman:sc[s.cur][s.id]||0,cat:s.cat,note:s.note})),ready:true,at:Date.now()};
+    for(let i=0;i<3;i++){const {sha}=await ghFileRead('sarafi-status.json');const p=await ghFileWrite('sarafi-status.json',st,'وضعیت صرافی',sha);if(p.ok){try{localStorage.setItem('sarafi_pub',JSON.stringify({at:st.at,target:st.target}));}catch(e){}if(typeof TAB!=='undefined'&&TAB==='vault')render();return true;}if(p.status!==409&&p.status!==422)return false;}
+    return false;
+  });
 }
 function schedulePublish(){if(!ghOn())return;clearTimeout(pubTimer);pubTimer=setTimeout(()=>publishStatus().catch(()=>{}),20000);}
 function copyTok(id){const v=val(id);if(!v)return ntf('توکنی وارد نشده');
@@ -801,8 +955,8 @@ function openGhSheet(){
   <button class="btn" onclick="openSettings()">بازگشت به تنظیمات</button>`);}
 async function saveGh(){const c={owner:val('gh-owner').trim(),repo:val('gh-repo').trim(),token:val('gh-token').trim(),pass:val('gh-pass')};
   if(!c.owner||!c.repo||!c.token)return ntf('نام کاربری، ریپو و توکن را وارد کنید');
-  localStorage.setItem(GH_KEY,JSON.stringify(c));ntf('آزمایش اتصال…');if(await ghBackup(false))openGhSheet();}
-function ghOff(){if(!confirm('پشتیبان GitHub روی این دستگاه غیرفعال شود؟'))return;localStorage.removeItem(GH_KEY);localStorage.removeItem(GH_LAST);localStorage.removeItem(GH_SHA);localStorage.removeItem(GH_CONFLICT);openSettings();}
+  await persistGhCfg(c);ntf('آزمایش اتصال…');if(await ghBackup(false))openGhSheet();}
+function ghOff(){if(!confirm('پشتیبان GitHub روی این دستگاه غیرفعال شود؟'))return;localStorage.removeItem(GH_KEY);localStorage.removeItem(GH_LAST);localStorage.removeItem(GH_SHA);localStorage.removeItem(GH_CONFLICT);__ghSecretCache=null;openSettings();}
 async function ghHist(){const b=$('gh-hist');b.innerHTML='<p class="dim">در حال دریافت…</p>';
   try{const r=await ghFetch('/commits?path='+GH_FILE+'&per_page=15');if(!r.ok)throw new Error(ghErr(r));const H=await r.json();
     b.innerHTML=H.length?`<div class="list">${H.map(h=>`<button class="row tap" onclick="ghRestore('${h.sha}')"><div class="rb"><b>${esc(new Date(h.commit.committer.date).toLocaleString('fa-IR'))}</b><small>${esc(h.commit.message)}</small></div></button>`).join('')}</div>`:'<p class="dim">هنوز نسخه‌ای وجود ندارد</p>';
@@ -810,7 +964,7 @@ async function ghHist(){const b=$('gh-hist');b.innerHTML='<p class="dim">در ح
 async function ghRestore(sha){
   try{const r=await ghFetch('/contents/'+GH_FILE+'?ref='+sha,{accept:'application/vnd.github.raw+json'});if(!r.ok)throw new Error(ghErr(r));
     let d=JSON.parse(await r.text());
-    if(d.sarafiEnc===1){const pass=ghCfg().pass||prompt('رمز رمزنگاری پشتیبان:');if(!pass)return;try{d=await ghDec(d,pass);}catch(e){return ntf('رمز اشتباه است');}}
+    if(d.sarafiEnc===1||d.sarafiEnc===2){const pass=ghCfg().pass||prompt('رمز رمزنگاری پشتیبان:');if(!pass)return;try{d=await ghDec(d,pass);}catch(e){return ntf('رمز اشتباه است');}}
     if(!Array.isArray(d.deals))return ntf('این نسخه فایل معتبر صرافی نیست');
     if(!confirm('داده‌های فعلی این دستگاه با این نسخه جایگزین شود؟'))return;
     await dbSet('state_before_gh_restore',JSON.parse(JSON.stringify(ST)));
