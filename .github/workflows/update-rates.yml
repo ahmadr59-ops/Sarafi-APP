@@ -1,0 +1,47 @@
+name: Update Daily Market Rates
+
+on:
+  schedule:
+    - cron: '30 8 * * *'   # 12:00 Tehran (UTC+3:30)
+    - cron: '30 13 * * *'  # 17:00 Tehran (UTC+3:30)
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update-rates:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+
+      - name: Prepare rates branch worktree
+        run: |
+          if git ls-remote --exit-code --heads origin rates >/dev/null 2>&1; then
+            git fetch origin rates:refs/remotes/origin/rates
+            git worktree add -B rates /tmp/rates-branch origin/rates
+          else
+            git worktree add --orphan -b rates /tmp/rates-branch
+          fi
+
+      - name: Fetch market rates
+        run: |
+          PREV_ARG=""
+          if [ -f /tmp/rates-branch/rates.json ]; then
+            PREV_ARG="--prev /tmp/rates-branch/rates.json"
+          fi
+          python3 scripts/fetch_rates.py $PREV_ARG --out /tmp/rates-branch/rates.json
+
+      - name: Commit and push rates.json to rates branch
+        run: |
+          cd /tmp/rates-branch
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add rates.json
+          if git diff --cached --quiet; then
+            echo "No changes to rates.json"
+            exit 0
+          fi
+          git commit -m "rates: update daily market prices"
+          git push origin rates
