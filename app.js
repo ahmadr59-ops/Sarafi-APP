@@ -117,6 +117,7 @@ function vHome() {
     <div class="hkpis"><div><small>میانگین بهای هر ${CUR[c].n}</small><b>${mask(nf(v.avg))}</b></div><div><small>نرخ روز</small><b>${r ? nf(r.rate) : '—'}</b></div><div><small>سود/زیان ارزش</small><b class="${v.unreal < 0 ? 'is-late' : ''}">${v.unreal == null ? '—' : mask((v.unreal < 0 ? '−' : '+') + nf(Math.abs(v.unreal)))}</b></div></div>
   </section>
   ${rateCard(c)}
+  ${marketWatchCard()}
   ${ST.bridge.length ? `<h3 class="sec">پرداخت‌های ارسالی از «سرمایه»</h3><div class="list">${ST.bridge.map(b => `<button class="row tap" onclick="openSfBridge('${b.id}')"><span class="ri r-up">${svg(b.kind === 'pay' ? 'out' : 'in')}</span><div class="rb"><b>${b.kind === 'pay' ? 'پرداخت' : 'دریافت'} ${mask(nf(b.a) + ' تومان')}</b><small>${esc(b.bank || '')}${b.acc ? ' · ' + esc(b.acc) : ''} · ${fmtD(b.date)} — ${(m => m ? `<b style="color:var(--ok)">✓ ظاهراً در معاملهٔ «${esc(m.d.party || 'بدون نام')}» ثبت شده</b>` : 'لمس کنید تا به معامله وصل شود')(bridgeMatch(b))}</small></div></button>`).join('')}</div>` : ''}
   <h3 class="sec">کارهای من</h3><div class="list">${rows.length ? rows.join('') : `<div class="row"><span class="ri r-ok">${svg('ok')}</span><div class="rb"><b>کاری باقی نمانده است</b></div></div>`}</div>
   <h3 class="sec">معاملات باز</h3>${open.length ? `<div class="list">${open.map(d => dealRow(d, getV(d.cur))).join('')}</div>` : '<p class="dim">معاملهٔ بازی ندارید.</p>'}
@@ -360,10 +361,29 @@ function rateAge(r) {
 function rateCard(c) {
   const r = lastRate(c);
   const stale = !r || dayNum(today()) - dayNum(r.date) >= 1;
+  const autoTag = r && r.auto ? `<span class="chip" style="margin-inline-start:6px">خودکار${r.source ? ' · ' + esc(r.source) : ''}</span>` : '';
   return `<section class="ratebox${stale ? ' stale' : ''}">
-    <div class="rb-top"><small>نرخ روز ${CUR[c].n} (تومان)</small><b>${r ? nf(r.rate) : '—'}</b><em>${r ? 'آخرین ثبت: ' + rateAge(r) : 'هنوز ثبت نشده'}</em></div>
+    <div class="rb-top"><div style="display:flex;justify-content:space-between;align-items:center;width:100%;gap:8px"><small style="flex-basis:auto">نرخ روز ${CUR[c].n} (تومان)${autoTag}</small><button class="mini" onclick="fetchMarketRates(true)" title="بروزرسانی نرخ روز">↻ بروزرسانی</button></div><b>${r ? nf(r.rate) : '—'}</b><em>${r ? 'آخرین ثبت: ' + rateAge(r) : 'هنوز ثبت نشده'}</em></div>
     <div class="rb-in"><input id="hr_v" inputmode="numeric" placeholder="نرخ جدید (اختیاری)" autocomplete="off" oninput="fmtIn(this)" onkeydown="if(event.key==='Enter')saveHomeRate()"><button class="btn pri" onclick="saveHomeRate()">ثبت</button></div>
     ${stale ? `<p class="rb-warn">${r ? `نرخ امروز ثبت نشده؛ ارزش و سود/زیان بر اساس نرخ ${rateAge(r)} است.` : 'برای محاسبهٔ ارزش و سود/زیان، نرخ روز را وارد کنید.'}</p>` : ''}
+  </section>`;
+}
+function marketWatchCard() {
+  const feed = typeof marketCache === 'function' ? marketCache() : null;
+  const r = feed && feed.rates;
+  const fmtUsd = (n, dec) => '\u2068' + toFa(Number(n).toLocaleString('en-US', { maximumFractionDigits: dec || 0 }).replace(/,/g, '٬')) + ' $\u2069';
+  const updTime = feed && feed.updatedAt ? toFa(String(feed.updatedAt).slice(11, 16)) : '';
+  return `<section class="mktbox">
+    <div class="mkt-hdr">
+      <h3>تابلوی قیمت روز بازار</h3>
+      <div class="mkt-meta">${feed && feed.jalaliText ? `<span>${toFa(feed.jalaliText)}${updTime ? ' · ' + updTime : ''}</span>` : ''}<button class="mini" onclick="fetchMarketRates(true)">↻ بروزرسانی</button></div>
+    </div>
+    ${r ? `<div class="mkt-grid">
+      <div class="mkt-item"><small>طلای ۱۸ عیار</small><b>${r.GOLD18 && r.GOLD18.toman ? nf(r.GOLD18.toman) + ' تومان' : '—'}</b><em>هر گرم</em></div>
+      <div class="mkt-item"><small>سکه امامی</small><b>${r.SEKE && r.SEKE.toman ? nf(r.SEKE.toman) + ' تومان' : '—'}</b><em>طرح جدید</em></div>
+      <div class="mkt-item"><small>بیت‌کوین</small><b>${r.BTC && r.BTC.usd ? fmtUsd(r.BTC.usd, 0) : '—'}</b><em>${r.BTC && r.BTC.toman ? '≈ ' + nf(r.BTC.toman) + ' تومان' : 'قیمت جهانی'}</em></div>
+      <div class="mkt-item"><small>انس جهانی طلا</small><b>${r.ONS && r.ONS.usd ? fmtUsd(r.ONS.usd, 2) : '—'}</b><em>${r.USD && r.EUR ? `دلار ${nf(r.USD.toman)} · یورو ${nf(r.EUR.toman)}` : 'بازار جهانی'}</em></div>
+    </div>` : `<p class="dim" style="margin-top:8px">نرخ‌های بازار هنوز دریافت نشده — دکمهٔ بروزرسانی را بزنید.</p>`}
   </section>`;
 }
 function rateGuard(v, c) {
@@ -381,7 +401,7 @@ function openRate(c) {
   const r = lastRate(c);
   openSheet(`${sheetHead('نرخ روز ' + CUR[c].n, 'نرخ بازار آزاد (مثلاً از اپ «چند»)')}
   ${field(`نرخ هر ${CUR[c].n} (تومان)`, money('r_v', r ? r.rate : 0))}${field('تاریخ', dateIn('r_d', today()))}<button class="btn pri" onclick="saveRate('${c}')">ثبت</button>
-  ${ST.rates.some(x => x.cur === c) ? `<h3 class="sec">نرخ‌های اخیر</h3><div class="list">${ST.rates.filter(x => x.cur === c).sort((a, b) => cmpD(b.date, a.date) || b.at - a.at).slice(0, 15).map(x => `<div class="row"><div class="rb"><b>${nf(x.rate)}</b><small>${fmtD(x.date)}</small></div><div class="ra"><button class="mini bad" onclick="delRate('${x.id}','${c}')">حذف</button></div></div>`).join('')}</div>` : ''}`);
+  ${ST.rates.some(x => x.cur === c) ? `<h3 class="sec">نرخ‌های اخیر</h3><div class="list">${ST.rates.filter(x => x.cur === c).sort((a, b) => cmpD(b.date, a.date) || b.at - a.at).slice(0, 15).map(x => `<div class="row"><div class="rb"><b>${nf(x.rate)}</b><small>${fmtD(x.date)}${x.auto ? ' · خودکار' + (x.source ? ' (' + esc(x.source) + ')' : '') : ''}</small></div><div class="ra"><button class="mini bad" onclick="delRate('${x.id}','${c}')">حذف</button></div></div>`).join('')}</div>` : ''}`);
 }
 async function saveRate(c) {
   const d = readDate('r_d'); if (!d) return errIn('r_d', 'تاریخ نامعتبر است');
@@ -738,6 +758,7 @@ function openSettings() {
   openSheet(`${sheetHead('تنظیمات', 'صرافی ' + APP_VERSION)}
   ${field('حالت نمایش', `<select id="st_th"><option value="auto"${s.theme === 'auto' ? ' selected' : ''}>خودکار</option><option value="light"${s.theme === 'light' ? ' selected' : ''}>روشن</option><option value="dark"${s.theme === 'dark' ? ' selected' : ''}>تیره</option></select>`)}
   <label class="f" style="display:flex;align-items:center;gap:10px"><input type="checkbox" id="st_usd" style="width:20px;height:20px"${s.usd ? ' checked' : ''}><span style="margin:0">دلار هم دارم (یورو همیشه فعال است)</span></label>
+  <label class="f" style="display:flex;align-items:center;gap:10px"><input type="checkbox" id="st_auto_rate" style="width:20px;height:20px"${s.autoRate !== false ? ' checked' : ''}><span style="margin:0">دریافت خودکار نرخ روز یورو و دلار (بدون بازنویسی نرخ دستی امروز)</span></label>
   ${hasUsd ? '<p class="dim">دلار ثبت‌شده دارید؛ تا وقتی رکورد دلاری هست نمایش داده می‌شود.</p>' : ''}
   <button class="btn pri" onclick="saveSettings()">ذخیره</button>
   <div class="divider"></div><h3 class="sec m0">محل‌های نگهداری ارز</h3><p class="dim">${getLocs().map(l => esc(l.name)).join(' · ')}</p><button class="btn" onclick="openLocsSheet()">مدیریت محل‌های نگهداری</button>
@@ -752,6 +773,7 @@ function openSettings() {
 async function saveSettings() {
   ST.settings.theme = val('st_th');
   ST.settings.usd = !!($('st_usd') && $('st_usd').checked);
+  ST.settings.autoRate = !!($('st_auto_rate') && $('st_auto_rate').checked);
   if (!multi()) ST.settings.cur = 'EUR';
   applyTheme();
   await sv();
@@ -775,10 +797,16 @@ async function boot() {
     setTimeout(() => { const i = $('lock-in'); if (i) i.focus(); }, 50);
   } else {
     render();
+    setTimeout(() => { if (!__appLocked && typeof fetchMarketRates === 'function') fetchMarketRates(false); }, 1200);
     setTimeout(() => { if (ghOn() && (Date.now() - (+localStorage.getItem(GH_LAST) || 0)) > 6 * 3600e3) ghBackup(true); }, 6000);
     setTimeout(() => { if (ghOn()) { fetchSfInbox(); publishStatus().catch(() => {}); } }, 3000);
   }
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && !__appLocked && ghOn()) fetchSfInbox(); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && !__appLocked) {
+      if (typeof fetchMarketRates === 'function') fetchMarketRates(false);
+      if (ghOn()) fetchSfInbox();
+    }
+  });
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
 }
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeSheet(); });

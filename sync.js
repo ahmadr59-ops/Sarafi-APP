@@ -246,6 +246,7 @@ async function unlockApp() {
     $('lock-in').value = '';
     $('lock-ov').classList.remove('on');
     render();
+    setTimeout(() => { if (!__appLocked && typeof fetchMarketRates === 'function') fetchMarketRates(false); }, 1200);
     if (ghOn()) {
       setTimeout(() => { if (!__appLocked && ghOn() && (Date.now() - (+localStorage.getItem(GH_LAST) || 0)) > 6 * 3600e3) ghBackup(true); }, 6000);
       setTimeout(() => { if (!__appLocked && ghOn()) { fetchSfInbox(); publishStatus().catch(() => {}); } }, 3000);
@@ -527,4 +528,98 @@ async function ghRestore(sha) {
     render();
     ntf('بازیابی از GitHub انجام شد');
   } catch (e) { ntf('بازیابی GitHub: ' + (e.message || 'اتصال برقرار نشد')); }
+}
+
+// ============================================================
+// DAILY MARKET RATES FEED (GitHub `rates` branch -> rates.json)
+// ============================================================
+const MARKET_KEY = 'sarafi_market_cache';
+let marketBusy = false;
+
+function marketCache() {
+  try {
+    const d = JSON.parse(localStorage.getItem(MARKET_KEY) || 'null');
+    return d && d.rates ? d : null;
+  } catch (e) { return null; }
+}
+
+function marketFeedUrls() {
+  const isLocal = /^(localhost|127\.0\.0\.1)$/i.test(location.hostname);
+  let owner = 'ahmadr59-ops', repo = 'Sarafi-APP';
+  if (location.hostname.endsWith('.github.io')) {
+    owner = location.hostname.replace(/\.github\.io$/i, '');
+    const seg = location.pathname.split('/').filter(Boolean)[0];
+    if (seg) repo = seg;
+  }
+  const remote = [
+    { url: `https://raw.githubusercontent.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/rates/rates.json` },
+    { url: `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/rates.json?ref=rates`, headers: { 'Accept': 'application/vnd.github.raw+json' } }
+  ];
+  return isLocal ? [{ url: './rates.json' }, ...remote] : [...remote, { url: './rates.json' }];
+}
+
+async function fetchMarketRates(manual) {
+  if (marketBusy || __appLocked) return null;
+  if (!manual) {
+    const cached = marketCache();
+    if (cached && cached._fetchedAt && (Date.now() - cached._fetchedAt) < 30 * 60e3) {
+      if (ST.settings.autoRate !== false) {
+        const res = applyAutoRates(cached, { force: false });
+        if (res.applied.length) { await sv(); render(); }
+      }
+      return cached;
+    }
+  }
+  marketBusy = true;
+  try {
+    let feed = null;
+    for (const src of marketFeedUrls()) {
+      const ctrl = new AbortController();
+      const tm = setTimeout(() => ctrl.abort(), 8000);
+      try {
+        const r = await fetch(src.url, { cache: 'no-store', headers: src.headers || {}, signal: ctrl.signal });
+        if (!r.ok) continue;
+        const d = await r.json();
+        if (d && d.rates && typeof d.rates === 'object') { feed = d; break; }
+      } catch (e) {
+        continue;
+      } finally {
+        clearTimeout(tm);
+      }
+    }
+    if (!feed) {
+      if (manual) ntf('دریافت نرخ بازار انجام نشد؛ اتصال اینترنت را بررسی کنید');
+      return null;
+    }
+    const stored = { ...feed, _fetchedAt: Date.now() };
+    try { localStorage.setItem(MARKET_KEY, JSON.stringify(stored)); } catch (e) {}
+
+    if (ST.settings.autoRate !== false || manual) {
+      const res = applyAutoRates(stored, { force: false });
+      if (manual && res.skippedGuard.length) {
+        const msg = res.skippedGuard.map(g => `${CUR[g.cur].n}: ${nf(g.rate)} در مقابل ${nf(g.prev)}`).join('\n');
+        if (confirm(`نرخ دریافتی بیش از ۱۵٪ با آخرین نرخ ثبت‌شده تفاوت دارد:\n${msg}\n\nبا این حال اعمال شود؟`)) {
+          const forced = applyAutoRates(stored, { force: true });
+          forced.applied.forEach(c => { if (!res.applied.includes(c)) res.applied.push(c); });
+        }
+      }
+      if (res.applied.length > 0) {
+        await sv();
+        render();
+        if (manual) ntf('نرخ‌های بازار و ارز به‌روز شد');
+      } else {
+        render();
+        if (manual) {
+          if (res.skippedManual.length) ntf('تابلوی بازار به‌روز شد (نرخ دستی امروز حفظ شد)');
+          else ntf('قیمت‌های بازار به‌روز شد');
+        }
+      }
+    } else {
+      render();
+      if (manual) ntf('تابلوی قیمت بازار به‌روز شد');
+    }
+    return stored;
+  } finally {
+    marketBusy = false;
+  }
 }

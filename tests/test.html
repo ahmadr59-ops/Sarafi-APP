@@ -207,6 +207,94 @@ test('monthSummary, spendByCategory, marketDiffSummary, and UTF-8 BOM CSV export
   assert(csv.includes('"تست ""الف""، تهران"'), 'CSV escapes quotes properly');
 });
 
+// 9. applyAutoRates applies EUR and USD when no rate exists today
+test('applyAutoRates applies EUR and USD cleanly with auto flag', () => {
+  const feed = {
+    updatedMs: 1797448800000,
+    jalali: { y: 1404, m: 0, d: 10 },
+    rates: {
+      EUR: { toman: 72000, source: 'TGJU' },
+      USD: { toman: 66000, source: 'TGJU' }
+    }
+  };
+  const r = applyAutoRates(feed);
+  eq(r.applied.length, 2);
+  eq(lastRate('EUR').rate, 72000);
+  assert(lastRate('EUR').auto === true, 'EUR marked auto');
+  eq(lastRate('EUR').source, 'TGJU');
+  eq(lastRate('USD').rate, 66000);
+  assert(lastRate('USD').auto === true, 'USD marked auto');
+});
+
+// 10. applyAutoRates never overwrites a manual rate entered today
+test('applyAutoRates preserves manual rate entered today', () => {
+  addRate(71500, { y: 1404, m: 0, d: 10 }, 'EUR');
+  const feed = {
+    updatedMs: 1797448800000,
+    jalali: { y: 1404, m: 0, d: 10 },
+    rates: {
+      EUR: { toman: 73000, source: 'TGJU' },
+      USD: { toman: 66000, source: 'TGJU' }
+    }
+  };
+  const r = applyAutoRates(feed);
+  eq(r.skippedManual.length, 1);
+  eq(r.skippedManual[0], 'EUR');
+  eq(lastRate('EUR').rate, 71500, 'manual EUR preserved');
+  assert(!lastRate('EUR').auto, 'manual flag intact');
+  eq(lastRate('USD').rate, 66000, 'USD still applied');
+});
+
+// 11. applyAutoRates 15% sanity guard
+test('applyAutoRates rejects >15% outlier rate unless forced', () => {
+  addRate(70000, { y: 1404, m: 0, d: 9 }, 'EUR');
+  const feed = {
+    updatedMs: 1797448800000,
+    jalali: { y: 1404, m: 0, d: 10 },
+    rates: { EUR: { toman: 95000, source: 'TGJU' } }
+  };
+  const r1 = applyAutoRates(feed);
+  eq(r1.applied.length, 0);
+  eq(r1.skippedGuard.length, 1);
+  eq(lastRate('EUR').rate, 70000, 'outlier rejected');
+
+  const r2 = applyAutoRates(feed, { force: true });
+  eq(r2.applied.length, 1);
+  eq(lastRate('EUR').rate, 95000, 'forced outlier applied');
+});
+
+// 12. applyAutoRates updates same-day auto rate in-place & ignores Gold/BTC in accounting
+test('applyAutoRates updates same-day auto entry without duplicates and ignores non-FX market items', () => {
+  ST.started = true;
+  const loc = getLocs()[0].id;
+  const b = addDeal({ kind: 'buy', cur: 'EUR', loc, date: { y: 1404, m: 0, d: 1 }, amt: 10, rate: 60000 });
+  setDone(b.id, true, { y: 1404, m: 0, d: 1 });
+  addPay(b.id, { date: { y: 1404, m: 0, d: 1 }, amount: 600000 });
+
+  const feed1 = {
+    updatedMs: 1797448800000,
+    jalali: { y: 1404, m: 0, d: 10 },
+    rates: {
+      EUR: { toman: 70000, source: 'TGJU' },
+      GOLD18: { toman: 25000000, source: 'TGJU' },
+      SEKE: { toman: 250000000, source: 'TGJU' },
+      BTC: { usd: 43500, toman: 2800000000, source: 'TGJU' }
+    }
+  };
+  applyAutoRates(feed1);
+  const feed2 = {
+    updatedMs: 1797452400000,
+    jalali: { y: 1404, m: 0, d: 10 },
+    rates: { EUR: { toman: 71000, source: 'TGJU' } }
+  };
+  applyAutoRates(feed2);
+
+  eq(ST.rates.filter(r => r.cur === 'EUR').length, 1, 'no duplicate auto rate for same day');
+  eq(lastRate('EUR').rate, 71000, 'updated in-place');
+  eq(vault('EUR').value, 710000);
+  eq(bridgeTarget(), 710000, 'GOLD18/SEKE/BTC do not affect bridgeTarget');
+});
+
 const failed = results.filter(r => !r.ok);
 const sumEl = document.getElementById('test-summary');
 sumEl.className = failed.length ? 'bad' : 'ok';

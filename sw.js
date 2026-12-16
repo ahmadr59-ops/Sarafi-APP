@@ -1,5 +1,5 @@
 // «صرافی» service worker — bump CACHE with every release (matches APP_VERSION).
-const CACHE = 'sarafi-v3-0';
+const CACHE = 'sarafi-v3-1';
 const FILES = [
   './', './index.html', './styles.css', './ledger.js', './sync.js', './app.js',
   './manifest.json', './icon-32.png', './icon-152.png', './icon-167.png', './icon-180.png',
@@ -31,6 +31,10 @@ self.addEventListener('fetch', e => {
     net.catch(() => {});
     const timeout = new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 3000));
     e.respondWith(Promise.race([net, timeout]).catch(async () => (await caches.match(req)) || (await caches.match('./')) || (await caches.match('./index.html')) || net));
+    return;
+  }
+  if (req.url.includes('rates.json')) {
+    e.respondWith(fetch(req, {cache:'no-store'}).catch(() => new Response('', {status: 503})));
     return;
   }
   e.respondWith(caches.match(req).then(c => c || fetch(req).then(r => {

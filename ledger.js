@@ -11,7 +11,7 @@
 //   • Revaluation is never income.
 // All internal months are 0-based.
 // ============================================================
-const APP_VERSION = 'v3.0';
+const APP_VERSION = 'v3.1';
 const FA = '۰۱۲۳۴۵۶۷۸۹';
 const MFA = ['فروردین', 'اردیبهشت', 'خرداد', 'تیر', 'مرداد', 'شهریور', 'مهر', 'آبان', 'آذر', 'دی', 'بهمن', 'اسفند'];
 const WD = ['یکشنبه', 'دوشنبه', 'سه‌شنبه', 'چهارشنبه', 'پنجشنبه', 'جمعه', 'شنبه'];
@@ -73,6 +73,7 @@ function def() {
       theme: 'auto',
       lastBackup: 0,
       usd: false,
+      autoRate: true,
       cur: 'EUR',
       loc: {},
       locs: [{ id: 'me', name: 'نزد خودم' }, { id: 'safe', name: 'صندوق / امانت' }]
@@ -588,4 +589,38 @@ function buildExportCSV() {
   rows.sort((a, b) => cmpD(a.d, b.d) || a.at - b.at);
   const header = ['نوع', 'تاریخ', 'ارز', 'مقدار', 'نرخ', 'کارمزد (تومان)', 'مبلغ تومانی', 'نرخ بازار', 'محل', 'طرف / دسته', 'وضعیت / توضیح'];
   return '\uFEFF' + [header.map(csvCell).join(','), ...rows.map(r => r.cols.map(csvCell).join(','))].join('\r\n');
+}
+
+// ---------------- Auto Market Rates ----------------
+function applyAutoRates(feed, opts) {
+  opts = opts || {};
+  const res = { applied: [], skippedManual: [], skippedGuard: [] };
+  if (!feed || !feed.rates || typeof feed.rates !== 'object') return res;
+  const d = (feed.jalali && feed.jalali.y > 1300) ? { y: +feed.jalali.y, m: +feed.jalali.m, d: +feed.jalali.d } : today();
+  for (const c of ['EUR', 'USD']) {
+    const item = feed.rates[c];
+    const rate = item && Math.round(+item.toman);
+    if (!(rate > 0)) continue;
+    const hasManualToday = ST.rates.some(r => r.cur === c && !r.auto && cmpD(r.date, d) === 0);
+    if (hasManualToday && !opts.force) { res.skippedManual.push(c); continue; }
+    const prev = ST.rates
+      .filter(r => r.cur === c && !(r.auto && cmpD(r.date, d) === 0))
+      .sort((a, b) => cmpD(b.date, a.date) || (b.at || 0) - (a.at || 0))[0] || null;
+    if (prev && Math.abs(rate - prev.rate) / prev.rate > 0.15 && !opts.force) {
+      res.skippedGuard.push({ cur: c, rate, prev: prev.rate });
+      continue;
+    }
+    const src = item.source || 'auto';
+    const existing = ST.rates.find(r => r.cur === c && r.auto && cmpD(r.date, d) === 0);
+    if (existing) {
+      if (existing.rate === rate && existing.source === src) continue;
+      existing.rate = rate;
+      existing.at = feed.updatedMs || Date.now();
+      existing.source = src;
+    } else {
+      ST.rates.push({ id: uid(), cur: c, date: d, rate, at: feed.updatedMs || Date.now(), auto: true, source: src });
+    }
+    res.applied.push(c);
+  }
+  return res;
 }
