@@ -194,6 +194,8 @@ function openDeal(id, bid) {
   <label class="f"><span id="d_amt_l">مقدار ${CUR[c].n}</span>${decIn('d_amt', d ? d.amt : 0, 'dCalc()')}</label>
   <label class="f"><span id="d_rate_l">نرخ شما (تومان برای هر ${CUR[c].n})</span>${money('d_rate', d ? d.rate : 0, '', 'dCalc()')}<small id="d_rate_h">${r ? `نرخ روز: ${nf(r.rate)} (${fmtD(r.date)})` : 'نرخ روز ثبت نشده'}</small></label>
   ${field('کارمزد انتقال / صرافی (تومان، اختیاری)', money('d_fee', d ? d.fee : 0, '', 'dCalc()'), 'در خرید به بهای تمام‌شده اضافه و در فروش از سود کم می‌شود')}
+  <label><input type="checkbox" id="d_incl" onchange="dCalc()" ${d?.feeInSettlement===true?'checked':''}> کارمزد در مبلغ تسویه با طرف معامله است</label>
+  <p class="dim">برای کارمزد جداگانه خالی بگذارید. با انتخاب، کارمزد به پرداخت خرید اضافه و از دریافتی فروش کم می‌شود.</p>
   ${field('نرخ بازار در همان روز (اختیاری)', money('d_mkt', d ? d.mkt : (r ? r.rate : 0)))}
   <p class="note" id="d_total"></p>
   ${field('یادداشت', `<input id="d_note" value="${esc(d ? d.note : '')}">`)}
@@ -213,11 +215,13 @@ function dSync(curChanged) {
     $('d_mkt').value = r ? nf(r.rate) : '';
   }
   $('k_hint').textContent = dealHint(k, segVal('d_loc', defLoc(c)));
+  dCalc();
 }
 function dCalc() {
   const t = Math.round(toDec(val('d_amt')) * toLn(val('d_rate')));
   const fee = toLn(val('d_fee'));
-  $('d_total').textContent = t ? `مبلغ تومانی: ${nf(t)} تومان` + (fee ? ` · کارمزد: ${nf(fee)} تومان` : '') : '';
+  const settle = t + ($('d_incl').checked ? fee * (segVal('d_kind','buy')==='buy'?1:-1) : 0);
+  $('d_total').textContent = t ? `تسویه ${nf(settle)} تومان · ` + `مبلغ تومانی: ${nf(t)} تومان` + (fee ? ` · کارمزد: ${nf(fee)} تومان` : '') : '';
 }
 async function saveDeal(id) {
   const date = readDate('d_date'); if (!date) return errIn('d_date', 'تاریخ نامعتبر است');
@@ -225,11 +229,12 @@ async function saveDeal(id) {
   if (!(amt > 0)) return errIn('d_amt', 'مقدار ارز را وارد کنید');
   if (!(rate > 0)) return errIn('d_rate', 'نرخ را وارد کنید');
   const cur = segVal('d_cur', 'EUR'), loc = segVal('d_loc', defLoc(cur));
-  const x = { kind: segVal('d_kind', 'buy'), cur, loc, date, party: val('d_party'), amt, rate, fee, mkt: toLn(val('d_mkt')), note: val('d_note') };
+  const x = { kind: segVal('d_kind', 'buy'), cur, loc, date, party: val('d_party'), amt, rate, fee, feeInSettlement:$('d_incl').checked, mkt: toLn(val('d_mkt')), note: val('d_note') };
+  if (x.kind==='sell' && x.feeInSettlement && fee>=Math.round(amt*rate)) return errIn('d_fee','کارمزد باید کمتر از مبلغ فروش باشد');
   if (id) {
     await commit(() => {
       const d = byId(ST.deals, id);
-      Object.assign(d, { kind: x.kind, cur: x.cur, loc: x.loc, date, party: x.party.trim(), amt, rate, fee, mkt: x.mkt, note: x.note.trim() });
+      Object.assign(d, { kind: x.kind, cur: x.cur, loc: x.loc, date, party: x.party.trim(), amt, rate, fee, feeInSettlement:x.feeInSettlement, mkt: x.mkt, note: x.note.trim() });
       ST.settings.loc[x.cur] = x.loc;
     }, 'معامله ویرایش شد');
     openDealView(id);
@@ -260,6 +265,7 @@ function openDealView(id) {
   const tHead = settled ? 'تسویه ✓' : (rem > 1 ? 'مانده ' + nf(rem) : (buy ? 'اضافه‌پرداخت ' : 'اضافه‌دریافت ') + nf(-rem));
   openSheet(`${sheetHead(`${kindL(d)} ${CUR[d.cur].n} · ${fx(d.amt, d.cur)}`, `${esc(d.party || 'بدون نام')} · ${fmtD(d.date)} · ${esc(locName(d.loc))}`)}
   <div class="kpis"><div><small>نرخ شما</small><b>${nf(d.rate)}</b></div><div><small>مبلغ تومانی</small><b>${nf(tom(d))}</b></div>
+   ${d.fee > 0 ? `<div><small>تسویه ${d.feeInSettlement?'با کارمزد':'بدون کارمزد'}</small><b>${nf(settlementT(d))}</b></div>` : ''}
    ${d.fee > 0 ? `<div><small>کارمزد</small><b>${nf(d.fee)}</b></div>` : ''}
    ${d.mkt ? `<div><small>نرخ بازار</small><b>${nf(d.mkt)}</b></div><div><small>${buy ? 'تخفیف نسبت به بازار' : 'اختلاف با بازار'}</small><b>${nf(Math.round(d.amt * (buy ? d.mkt - d.rate : d.rate - d.mkt)))}</b></div>` : ''}
    ${g != null ? `<div><small>سود این فروش (نسبت به میانگین خرید)</small><b class="${g < 0 ? 'is-late' : ''}">${(g < 0 ? '−' : '+') + nf(Math.abs(g))}</b></div>` : ''}</div>
@@ -370,14 +376,15 @@ function rateCard(c) {
 }
 function marketWatchCard() {
   const feed = typeof marketCache === 'function' ? marketCache() : null;
-  const r = feed && feed.rates;
+  const r = feed?.rates && Object.fromEntries(Object.entries(feed.rates).filter(([,q])=>freshMarketItem(feed,q)));
   const fmtUsd = (n, dec) => '\u2068' + toFa(Number(n).toLocaleString('en-US', { maximumFractionDigits: dec || 0 }).replace(/,/g, '٬')) + ' $\u2069';
   const updTime = feed && feed.updatedAt ? toFa(String(feed.updatedAt).slice(11, 16)) : '';
   return `<section class="mktbox">
     <div class="mkt-hdr">
-      <h3>تابلوی قیمت روز بازار</h3>
-      <div class="mkt-meta">${feed && feed.jalaliText ? `<span>${toFa(feed.jalaliText)}${updTime ? ' · ' + updTime : ''}</span>` : ''}<button class="mini" onclick="fetchMarketRates(true)">↻ بروزرسانی</button></div>
+      <h3>تابلوی بازار · زمان دریافت</h3>
+      <div class="mkt-meta">${feed && feed.jalaliText ? `<span>${esc(toFa(feed.jalaliText))}${updTime ? ' · ' + esc(updTime) : ''}</span>` : ''}<button class="mini" onclick="fetchMarketRates(true)">↻ بروزرسانی</button></div>
     </div>
+    ${r && Object.keys(r).length<6?'<p class="dim">نرخ‌های قدیمی، تقریبی یا ناموجود نمایش داده نمی‌شوند.</p>':''}
     ${r ? `<div class="mkt-grid">
       <div class="mkt-item"><small>طلای ۱۸ عیار</small><b>${r.GOLD18 && r.GOLD18.toman ? nf(r.GOLD18.toman) + ' تومان' : '—'}</b><em>هر گرم</em></div>
       <div class="mkt-item"><small>سکه امامی</small><b>${r.SEKE && r.SEKE.toman ? nf(r.SEKE.toman) + ' تومان' : '—'}</b><em>طرح جدید</em></div>

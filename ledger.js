@@ -11,7 +11,7 @@
 //   • Revaluation is never income.
 // All internal months are 0-based.
 // ============================================================
-const APP_VERSION = 'v3.1';
+const APP_VERSION = 'v3.2';
 const FA = '۰۱۲۳۴۵۶۷۸۹';
 const MFA = ['فروردین', 'اردیبهشت', 'خرداد', 'تیر', 'مرداد', 'شهریور', 'مهر', 'آبان', 'آذر', 'دی', 'بهمن', 'اسفند'];
 const WD = ['یکشنبه', 'دوشنبه', 'سه‌شنبه', 'چهارشنبه', 'پنجشنبه', 'جمعه', 'شنبه'];
@@ -246,7 +246,9 @@ function removeLoc(id) {
 const byId = (arr, id) => arr.find(x => x.id === id);
 const tom = d => Math.round((d.amt || 0) * (d.rate || 0));
 const paidT = d => d.pays.reduce((s, p) => s + (p.amount || 0), 0);
-const remT = d => tom(d) - paidT(d);
+// Older deals settle at face value. A separate fee affects basis only.
+const settlementT = d => tom(d) + (d.feeInSettlement === true ? (d.kind === 'buy' ? 1 : -1) * (+d.fee || 0) : 0);
+const remT = d => settlementT(d) - paidT(d);
 const openSum = o => {
   if (o && o.bals && typeof o.bals === 'object') return Object.values(o.bals).reduce((s, v) => s + (+v || 0), 0);
   return (+o.sahar || 0) + (+o.me || 0);
@@ -422,7 +424,7 @@ function addDeal(x) {
     party: (x.party || '').trim(),
     amt,
     rate,
-    fee: +x.fee || 0,
+    fee: +x.fee || 0, feeInSettlement: x.feeInSettlement === true,
     mkt: +x.mkt || 0,
     note: (x.note || '').trim(),
     done: false,
@@ -592,6 +594,13 @@ function buildExportCSV() {
 }
 
 // ---------------- Auto Market Rates ----------------
+function freshMarketItem(feed, item) {
+  if (!item || feed.v !== 2 || item.stale !== false || item.proxy !== false ||
+      !Number.isSafeInteger(item.fetchedMs) || item.fetchedMs !== feed.updatedMs ||
+      item.fetchedMs > Date.now()+300000 || Date.now()-item.fetchedMs > 86400000) return false;
+  const day = new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Tehran'});
+  return day.format(item.fetchedMs) === day.format(Date.now()) && feed.jalali && cmpD(feed.jalali,today()) === 0;
+}
 function applyAutoRates(feed, opts) {
   opts = opts || {};
   const res = { applied: [], skippedManual: [], skippedGuard: [] };
@@ -599,10 +608,11 @@ function applyAutoRates(feed, opts) {
   const d = (feed.jalali && feed.jalali.y > 1300) ? { y: +feed.jalali.y, m: +feed.jalali.m, d: +feed.jalali.d } : today();
   for (const c of ['EUR', 'USD']) {
     const item = feed.rates[c];
-    const rate = item && Math.round(+item.toman);
+    if (!freshMarketItem(feed,item) || item.source !== 'TGJU' || !Number.isSafeInteger(item.toman) || item.toman < 10000 || item.toman > 15000000) continue;
+    const rate = item.toman;
     if (!(rate > 0)) continue;
     const hasManualToday = ST.rates.some(r => r.cur === c && !r.auto && cmpD(r.date, d) === 0);
-    if (hasManualToday && !opts.force) { res.skippedManual.push(c); continue; }
+    if (hasManualToday) { res.skippedManual.push(c); continue; }
     const prev = ST.rates
       .filter(r => r.cur === c && !(r.auto && cmpD(r.date, d) === 0))
       .sort((a, b) => cmpD(b.date, a.date) || (b.at || 0) - (a.at || 0))[0] || null;

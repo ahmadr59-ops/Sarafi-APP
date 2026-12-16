@@ -1,5 +1,5 @@
 // «صرافی» service worker — bump CACHE with every release (matches APP_VERSION).
-const CACHE = 'sarafi-v3-1';
+const CACHE = 'sarafi-v3-2';
 const FILES = [
   './', './index.html', './styles.css', './ledger.js', './sync.js', './app.js',
   './manifest.json', './icon-32.png', './icon-152.png', './icon-167.png', './icon-180.png',
@@ -8,16 +8,16 @@ const FILES = [
 ];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE)
-    .then(c => Promise.all(FILES.map(f => fetch(f, {cache:'reload'}).then(r => { if (r && r.ok) return c.put(f, r); }).catch(() => {}))))
+    .then(c => c.addAll(FILES.map(f=>new Request(f,{cache:'reload'}))))
     .then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', e => {
-  e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k))))
+  e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k.startsWith('sarafi-v') && k !== CACHE).map(k => caches.delete(k))))
     .then(() => self.clients.claim()));
 });
 self.addEventListener('fetch', e => {
   const req = e.request;
-  if (req.method !== 'GET') return;
+  if (req.method !== 'GET' || !req.url.startsWith(self.registration.scope) || req.headers.has('authorization')) return;
   const isHTML = req.mode === 'navigate' || (req.headers.get('accept') || '').includes('text/html');
   if (isHTML) {
     // network-first, bypassing the HTTP cache, so updates arrive without a manual cache clear

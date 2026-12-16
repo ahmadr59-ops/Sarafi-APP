@@ -611,7 +611,7 @@ async function fetchMarketRates(manual) {
         render();
         if (manual) {
           if (res.skippedManual.length) ntf('تابلوی بازار به‌روز شد (نرخ دستی امروز حفظ شد)');
-          else ntf('قیمت‌های بازار به‌روز شد');
+          else ntf('تابلو بررسی شد. نرخ ارزی تازه‌ای در دفتر ثبت نشد.');
         }
       }
     } else {

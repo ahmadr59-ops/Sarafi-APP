@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<title>Sarafi-APP v3.0 Ledger Tests</title>
+<title>Sarafi-APP v3.2 Ledger Tests</title>
 <style>
   body { font-family: system-ui, sans-serif; max-width: 760px; margin: 24px auto; padding: 0 16px; background: #f6f7f9; color: #16202e; }
   h1 { font-size: 20px; margin-bottom: 8px; }
@@ -207,6 +207,13 @@ test('monthSummary, spendByCategory, marketDiffSummary, and UTF-8 BOM CSV export
   assert(csv.includes('"تست ""الف""، تهران"'), 'CSV escapes quotes properly');
 });
 
+// Pin the synthetic calendar and the retrieval timestamp together.
+const nowMs=Date.now();
+function direct(f){
+  f.v=2; f.updatedMs=nowMs;
+  for (const q of Object.values(f.rates)) Object.assign(q,{fetchedMs:nowMs,proxy:false,stale:false});
+  return f;
+}
 // 9. applyAutoRates applies EUR and USD when no rate exists today
 test('applyAutoRates applies EUR and USD cleanly with auto flag', () => {
   const feed = {
@@ -217,7 +224,7 @@ test('applyAutoRates applies EUR and USD cleanly with auto flag', () => {
       USD: { toman: 66000, source: 'TGJU' }
     }
   };
-  const r = applyAutoRates(feed);
+  const r = applyAutoRates(direct(feed));
   eq(r.applied.length, 2);
   eq(lastRate('EUR').rate, 72000);
   assert(lastRate('EUR').auto === true, 'EUR marked auto');
@@ -237,7 +244,7 @@ test('applyAutoRates preserves manual rate entered today', () => {
       USD: { toman: 66000, source: 'TGJU' }
     }
   };
-  const r = applyAutoRates(feed);
+  const r = applyAutoRates(direct(feed));
   eq(r.skippedManual.length, 1);
   eq(r.skippedManual[0], 'EUR');
   eq(lastRate('EUR').rate, 71500, 'manual EUR preserved');
@@ -253,7 +260,7 @@ test('applyAutoRates rejects >15% outlier rate unless forced', () => {
     jalali: { y: 1404, m: 0, d: 10 },
     rates: { EUR: { toman: 95000, source: 'TGJU' } }
   };
-  const r1 = applyAutoRates(feed);
+  const r1 = applyAutoRates(direct(feed));
   eq(r1.applied.length, 0);
   eq(r1.skippedGuard.length, 1);
   eq(lastRate('EUR').rate, 70000, 'outlier rejected');
@@ -281,13 +288,13 @@ test('applyAutoRates updates same-day auto entry without duplicates and ignores 
       BTC: { usd: 43500, toman: 2800000000, source: 'TGJU' }
     }
   };
-  applyAutoRates(feed1);
+  applyAutoRates(direct(feed1));
   const feed2 = {
     updatedMs: 1797452400000,
     jalali: { y: 1404, m: 0, d: 10 },
     rates: { EUR: { toman: 71000, source: 'TGJU' } }
   };
-  applyAutoRates(feed2);
+  applyAutoRates(direct(feed2));
 
   eq(ST.rates.filter(r => r.cur === 'EUR').length, 1, 'no duplicate auto rate for same day');
   eq(lastRate('EUR').rate, 71000, 'updated in-place');
@@ -295,6 +302,20 @@ test('applyAutoRates updates same-day auto entry without duplicates and ignores 
   eq(bridgeTarget(), 710000, 'GOLD18/SEKE/BTC do not affect bridgeTarget');
 });
 
+
+test('separate and included settlement fees, both directions',()=>{
+  const d={amt:10,rate:70000,fee:20000,pays:[],kind:'buy'};
+  eq(remT(d),700000);d.feeInSettlement=true;eq(remT(d),720000);
+  d.kind='sell';eq(remT(d),680000);
+});
+test('stale, indirect and legacy quotes cannot override manual FX',()=>{
+  const f=direct({jalali:today(),rates:{EUR:{source:'TGJU',toman:71000}}});
+  const q=f.rates.EUR;
+  q.stale=true;eq(applyAutoRates(f,{force:true}).applied.length,0);
+  q.stale=false;q.proxy=true;eq(applyAutoRates(f).applied.length,0);
+  q.proxy=false;addRate(70000,today(),'EUR');eq(applyAutoRates(f,{force:true}).applied.length,0);
+  eq(freshMarketItem({...f,v:1},q),false);
+});
 const failed = results.filter(r => !r.ok);
 const sumEl = document.getElementById('test-summary');
 sumEl.className = failed.length ? 'bad' : 'ok';

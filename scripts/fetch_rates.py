@@ -195,22 +195,28 @@ def main() -> int:
     rates = fetch_tgju()
     fetch_fallbacks(rates)
 
-    # Merge any missing keys from previous valid rates.json
+    now_ir = datetime.datetime.now(TEHRAN_TZ)
+    for quote in rates.values():
+        quote["fetchedMs"] = int(now_ir.timestamp() * 1000)
+        quote["stale"] = False
+        quote["proxy"] = quote.get("source") not in {"TGJU", "Coinbase", "CoinGecko"}
+    # A previous price is not a new observation.
     for k in ("EUR", "USD", "GOLD18", "SEKE", "ONS", "BTC"):
         if k not in rates and isinstance(prev_rates.get(k), dict):
-            rates[k] = dict(prev_rates[k])
+            rates[k] = dict(prev_rates[k], stale=True)
 
     if "EUR" not in rates and "USD" not in rates:
         print("ERROR: Neither EUR nor USD could be fetched and no previous fallback exists.", file=sys.stderr)
         return 1
 
-    if "BTC" in rates and "USD" in rates and "usd" in rates["BTC"] and "toman" in rates["USD"]:
+    if "BTC" in rates:
+        rates["BTC"].pop("toman", None)
+    if all(k in rates and not rates[k].get("stale") and not rates[k].get("proxy") for k in ("BTC", "USD")) and "usd" in rates["BTC"] and "toman" in rates["USD"]:
         rates["BTC"]["toman"] = round(rates["BTC"]["usd"] * rates["USD"]["toman"])
 
-    now_ir = datetime.datetime.now(TEHRAN_TZ)
     j = g_to_j(now_ir.year, now_ir.month, now_ir.day)
     out_doc = {
-        "v": 1,
+        "v": 2,
         "updatedAt": now_ir.isoformat(timespec="seconds"),
         "updatedMs": int(now_ir.timestamp() * 1000),
         "jalali": {"y": j["y"], "m": j["m"] - 1, "d": j["d"]},
