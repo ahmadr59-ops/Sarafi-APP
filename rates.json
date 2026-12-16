@@ -1,0 +1,38 @@
+{
+  "v": 1,
+  "updatedAt": "2026-12-16T22:51:59+03:30",
+  "updatedMs": 1797448919182,
+  "jalali": {
+    "y": 1405,
+    "m": 8,
+    "d": 25
+  },
+  "jalaliText": "1405/09/25",
+  "rates": {
+    "USD": {
+      "toman": 287500,
+      "source": "TGJU"
+    },
+    "EUR": {
+      "toman": 309240,
+      "source": "TGJU"
+    },
+    "GOLD18": {
+      "toman": 25057700,
+      "source": "TGJU"
+    },
+    "SEKE": {
+      "toman": 253665000,
+      "source": "TGJU"
+    },
+    "ONS": {
+      "usd": 3642.64,
+      "source": "TGJU"
+    },
+    "BTC": {
+      "usd": 43552,
+      "source": "TGJU",
+      "toman": 12521200000
+    }
+  }
+}
