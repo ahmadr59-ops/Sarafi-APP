@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Sarafi-APP v3.0 Ledger Tests</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 760px; margin: 24px auto; padding: 0 16px; background: #f6f7f9; color: #16202e; }
+  h1 { font-size: 20px; margin-bottom: 8px; }
+  #test-summary { font-size: 16px; font-weight: 700; padding: 12px 14px; border-radius: 10px; margin-bottom: 14px; }
+  #test-summary.ok { background: #e2f2e9; color: #1e8a5a; }
+  #test-summary.bad { background: #f8e4df; color: #b5412e; }
+  .item { background: #fff; border: 1px solid #e2e5eb; border-radius: 8px; padding: 9px 12px; margin-bottom: 6px; font-size: 14px; }
+  .item.fail { border-color: #b5412e; background: #fdf3f1; color: #b5412e; font-weight: 600; }
+</style>
+</head>
+<body>
+<h1>Sarafi-APP v3.0 — Ledger Unit Tests</h1>
+<div id="test-summary">Running...</div>
+<div id="test-list"></div>
+<script src="../ledger.js"></script>
+<script>
+'use strict';
+const results = [];
+function assert(cond, msg) {
+  if (!cond) throw new Error(msg || 'Assertion failed');
+}
+function eq(a, b, msg) {
+  if (a !== b) throw new Error((msg ? msg + ': ' : '') + `expected ${JSON.stringify(b)}, got ${JSON.stringify(a)}`);
+}
+function test(name, fn) {
+  ST = def();
+  NOW_OVERRIDE = { y: 1404, m: 0, d: 10, wd: 'دوشنبه' };
+  try {
+    fn();
+    results.push({ name, ok: true });
+  } catch (e) {
+    results.push({ name, ok: false, err: e.message });
+  }
+}
+
+// 1. toDec edge cases
+test('toDec handles Persian, European comma, slash, and thousand separators', () => {
+  eq(toDec('12,5'), 12.5, '12,5');
+  eq(toDec('12,50'), 12.5, '12,50');
+  eq(toDec('1,000'), 1000, '1,000');
+  eq(toDec('۱۲٫۵'), 12.5, '۱۲٫۵');
+  eq(toDec('۱۲/۵'), 12.5, '۱۲/۵');
+  eq(toDec('1,000.25'), 1000.25, '1,000.25');
+});
+
+// 2. Moving average buy + partial sell + full sell
+test('ledger moving average across buys, partial sell, and full sell', () => {
+  ST.started = true;
+  const loc = getLocs()[0].id;
+  const b1 = addDeal({ kind: 'buy', cur: 'EUR', loc, date: { y: 1404, m: 0, d: 1 }, amt: 100, rate: 60000 });
+  setDone(b1.id, true, { y: 1404, m: 0, d: 1 });
+  let v = vault('EUR');
+  eq(v.amt, 100); eq(v.avg, 60000); eq(v.cost, 6000000);
+
+  const b2 = addDeal({ kind: 'buy', cur: 'EUR', loc, date: { y: 1404, m: 0, d: 2 }, amt: 100, rate: 70000 });
+  setDone(b2.id, true, { y: 1404, m: 0, d: 2 });
+  v = vault('EUR');
+  eq(v.amt, 200); eq(v.avg, 65000); eq(v.cost, 13000000);
+
+  const s1 = addDeal({ kind: 'sell', cur: 'EUR', loc, date: { y: 1404, m: 0, d: 3 }, amt: 50, rate: 80000 });
+  setDone(s1.id, true, { y: 1404, m: 0, d: 3 });
+  v = vault('EUR');
+  eq(v.realized, 750000); eq(v.amt, 150); eq(v.cost, 9750000); eq(v.avg, 65000);
+
+  const s2 = addDeal({ kind: 'sell', cur: 'EUR', loc, date: { y: 1404, m: 0, d: 4 }, amt: 150, rate: 80000 });
+  setDone(s2.id, true, { y: 1404, m: 0, d: 4 });
+  v = vault('EUR');
+  eq(v.realized, 3000000); eq(v.amt, 0); eq(v.cost, 0);
+});
+
+// 3. Out-of-order sell before buy
+test('out-of-order sell before buy flags sellNoStock, uses fallback avg, keeps cost non-negative', () => {
+  ST.started = true;
+  const loc = getLocs()[0].id;
+  const s1 = addDeal({ kind: 'sell', cur: 'EUR', loc, date: { y: 1404, m: 0, d: 1 }, amt: 50, rate: 80000 });
+  setDone(s1.id, true, { y: 1404, m: 0, d: 1 });
+  const b1 = addDeal({ kind: 'buy', cur: 'EUR', loc, date: { y: 1404, m: 0, d: 5 }, amt: 100, rate: 60000 });
+  setDone(b1.id, true, { y: 1404, m: 0, d: 5 });
+
+  const v = vault('EUR');
+  eq(v.sellNoStock[s1.id], 1, 'sellNoStock flagged');
+  eq(v.realized, 1000000, 'realized uses fallback avg 60,000');
+  eq(v.amt, 50); eq(v.cost, 3000000); eq(v.avg, 60000);
+});
+
+// 4. Deal fees
+test('deal fees add to buy cost basis and reduce sell realized profit', () => {
+  ST.started = true;
+  const loc = getLocs()[0].id;
+  const b1 = addDeal({ kind: 'buy', cur: 'EUR', loc, date: { y: 1404, m: 0, d: 1 }, amt: 100, rate: 60000, fee: 100000 });
+  setDone(b1.id, true, { y: 1404, m: 0, d: 1 });
+  let v = vault('EUR');
+  eq(v.cost, 6100000, 'buy fee added to cost');
+  eq(v.avg, 61000, 'avg includes buy fee');
+
+  const s1 = addDeal({ kind: 'sell', cur: 'EUR', loc, date: { y: 1404, m: 0, d: 2 }, amt: 100, rate: 70000, fee: 50000 });
+  setDone(s1.id, true, { y: 1404, m: 0, d: 2 });
+  v = vault('EUR');
+  eq(v.dealGain[s1.id], 850000, 'sell profit minus sell fee');
+  eq(v.realized, 850000);
+});
+
+// 5. Direct EUR<->USD and USD<->EUR swaps
+test('direct EUR<->USD swaps transfer exact Toman cost basis with zero phantom profit', () => {
+  ST.started = true;
+  ST.settings.usd = true;
+  const loc = getLocs()[0].id;
+  const b1 = addDeal({ kind: 'buy', cur: 'EUR', loc, date: { y: 1404, m: 0, d: 1 }, amt: 100, rate: 70000 });
+  setDone(b1.id, true, { y: 1404, m: 0, d: 1 });
+
+  const w1 = addSwap({ fromCur: 'EUR', fromAmt: 50, fromLoc: loc, toCur: 'USD', toAmt: 55, toLoc: loc, date: { y: 1404, m: 0, d: 2 } });
+  let ve = vault('EUR'), vu = vault('USD');
+  eq(ve.amt, 50); eq(ve.cost, 3500000);
+  eq(vu.amt, 55); eq(vu.cost, 3500000);
+  eq(ve.realized, 0); eq(vu.realized, 0);
+  eq(vu.swapCost[w1.id], 3500000);
+
+  // Reverse partial swap USD -> EUR
+  addSwap({ fromCur: 'USD', fromAmt: 22, fromLoc: loc, toCur: 'EUR', toAmt: 20, toLoc: loc, date: { y: 1404, m: 0, d: 3 } });
+  ve = vault('EUR'); vu = vault('USD');
+  eq(vu.amt, 33);
+  eq(ve.amt, 70);
+  eq(ve.cost + vu.cost, 7000000, 'total Toman basis conserved across swaps');
+});
+
+// 6. Dynamic custody locations & v2->v3 migration
+test('dynamic custody locations and v2->v3 migration behavior', () => {
+  // Fresh state defaults do not hardcode personal names
+  const fresh = normalize(null);
+  assert(!fresh.settings.locs.some(l => l.id === 'sahar'), 'fresh state has no hardcoded sahar');
+
+  // Pre-v3 state preserves sahar/me seamlessly
+  const legacy = normalize({
+    v: 2, started: true,
+    openings: [{ cur: 'EUR', sahar: 40, me: 10, cost: 3000000, date: { y: 1404, m: 0, d: 1 } }],
+    deals: []
+  });
+  assert(legacy.settings.locs.some(l => l.id === 'sahar' && l.name === 'نزد سحر'), 'v2 sahar preserved');
+  ST = legacy;
+  eq(vault('EUR').amt, 50); eq(vault('EUR').sahar, 40); eq(vault('EUR').me, 10);
+
+  // Add, rename, remove guard
+  const custom = addLoc('بانک ملی');
+  renameLoc(custom.id, 'بانک ملت');
+  eq(locName(custom.id), 'بانک ملت');
+  const d = addDeal({ kind: 'buy', cur: 'EUR', loc: custom.id, date: { y: 1404, m: 0, d: 2 }, amt: 10, rate: 60000 });
+  let threw = false;
+  try { removeLoc(custom.id); } catch (e) { threw = true; }
+  assert(threw, 'cannot remove location in use');
+  ST.deals = ST.deals.filter(x => x.id !== d.id);
+  removeLoc(custom.id);
+  assert(!getLocs().some(l => l.id === custom.id), 'unused location removed');
+});
+
+// 7. Overpayments
+test('overpayments stay open in isDone, exposures, and bridgeParts', () => {
+  ST.started = true;
+  const loc = getLocs()[0].id;
+  const b = addDeal({ kind: 'buy', cur: 'EUR', loc, date: { y: 1404, m: 0, d: 1 }, amt: 100, rate: 60000 });
+  setDone(b.id, true, { y: 1404, m: 0, d: 1 });
+  addPay(b.id, { date: { y: 1404, m: 0, d: 1 }, amount: 6500000 });
+
+  assert(!isDone(b), 'overpaid buy stays open');
+  const ex1 = exposures();
+  eq(ex1.owedMe.length, 1); eq(ex1.owedMe[0].amt, 500000); eq(ex1.owedMe[0].over, true);
+  const bp1 = bridgeParts();
+  eq(bp1.owedToMe, 500000); eq(bp1.target, 6500000);
+
+  const s = addDeal({ kind: 'sell', cur: 'EUR', loc, date: { y: 1404, m: 0, d: 2 }, amt: 50, rate: 60000 });
+  setDone(s.id, true, { y: 1404, m: 0, d: 2 });
+  addPay(s.id, { date: { y: 1404, m: 0, d: 2 }, amount: 3300000 });
+  assert(!isDone(s), 'over-received sell stays open');
+  const ex2 = exposures();
+  eq(ex2.iOwe.length, 1); eq(ex2.iOwe[0].amt, 300000); eq(ex2.iOwe[0].over, true);
+  eq(bridgeParts().owedByMe, 300000);
+});
+
+// 8. Reporting summaries & CSV export
+test('monthSummary, spendByCategory, marketDiffSummary, and UTF-8 BOM CSV export', () => {
+  ST.started = true;
+  const loc = getLocs()[0].id;
+  const b = addDeal({ kind: 'buy', cur: 'EUR', loc, date: { y: 1404, m: 0, d: 1 }, amt: 100, rate: 60000, mkt: 62000, party: 'تست "الف"، تهران' });
+  setDone(b.id, true, { y: 1404, m: 0, d: 1 });
+  const s = addDeal({ kind: 'sell', cur: 'EUR', loc, date: { y: 1404, m: 0, d: 4 }, amt: 50, rate: 70000, mkt: 68000 });
+  setDone(s.id, true, { y: 1404, m: 0, d: 4 });
+  addSpend({ cur: 'EUR', loc, amt: 20, cat: 'سفر', date: { y: 1404, m: 0, d: 5 }, note: 'هتل' });
+  addSpend({ cur: 'EUR', loc, amt: 10, cat: 'خرید', date: { y: 1404, m: 0, d: 6 }, note: '' });
+
+  const ms = monthSummary(1404, 0, 'EUR');
+  eq(ms.buyA, 100); eq(ms.sellA, 50); eq(ms.realized, 500000); eq(ms.spA, 30); eq(ms.spT, 1800000);
+
+  const mkt = marketDiffSummary('EUR');
+  eq(mkt.count, 2); eq(mkt.buyDiff, 200000); eq(mkt.sellDiff, 100000); eq(mkt.netDiff, 300000);
+
+  const cats = spendByCategory('EUR');
+  eq(cats.length, 2);
+  eq(cats[0].cat, 'سفر'); eq(cats[0].pct, 67);
+  eq(cats[1].cat, 'خرید'); eq(cats[1].pct, 33);
+
+  const csv = buildExportCSV();
+  assert(csv.startsWith('\uFEFF'), 'CSV starts with UTF-8 BOM');
+  assert(csv.includes('"تست ""الف""، تهران"'), 'CSV escapes quotes properly');
+});
+
+const failed = results.filter(r => !r.ok);
+const sumEl = document.getElementById('test-summary');
+sumEl.className = failed.length ? 'bad' : 'ok';
+sumEl.textContent = `PASS: ${results.length - failed.length} / ${results.length} · FAIL: ${failed.length}`;
+document.title = `Tests (${results.length - failed.length}/${results.length}) — Sarafi-APP`;
+document.getElementById('test-list').innerHTML = results
+  .map(r => `<div class="item ${r.ok ? 'pass' : 'fail'}">${r.ok ? '✓' : '✗'} ${r.name}${r.err ? ' — ' + r.err : ''}</div>`)
+  .join('');
+</script>
+</body>
+</html>

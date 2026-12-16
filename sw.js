@@ -1,7 +1,11 @@
 // «صرافی» service worker — bump CACHE with every release (matches APP_VERSION).
-const CACHE = 'sarafi-v2-3';
-const FILES = ['./','./index.html','./manifest.json','./icon-32.png','./icon-152.png','./icon-167.png','./icon-180.png',
-  './icon-192.png','./icon-512.png','./icon-192-maskable.png','./icon-512-maskable.png','./Vazirmatn.woff2','./Lalezar.ttf'];
+const CACHE = 'sarafi-v3-0';
+const FILES = [
+  './', './index.html', './styles.css', './ledger.js', './sync.js', './app.js',
+  './manifest.json', './icon-32.png', './icon-152.png', './icon-167.png', './icon-180.png',
+  './icon-192.png', './icon-512.png', './icon-192-maskable.png', './icon-512-maskable.png',
+  './Vazirmatn.woff2', './Lalezar.ttf'
+];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE)
     .then(c => Promise.all(FILES.map(f => fetch(f, {cache:'reload'}).then(r => { if (r && r.ok) return c.put(f, r); }).catch(() => {}))))
