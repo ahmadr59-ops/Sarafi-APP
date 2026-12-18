@@ -1,5 +1,5 @@
 // «صرافی» service worker — bump CACHE with every release (matches APP_VERSION).
-const CACHE = 'sarafi-v3-3';
+const CACHE = 'sarafi-v3-4';
 const FILES = [
   './', './index.html', './styles.css', './ledger.js', './sync.js', './app.js',
   './manifest.json', './icon-32.png', './icon-152.png', './icon-167.png', './icon-180.png',
