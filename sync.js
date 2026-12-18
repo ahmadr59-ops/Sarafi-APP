@@ -29,7 +29,7 @@ async function dbSet(k, v) {
     const tx = db.transaction(STORE, 'readwrite');
     tx.objectStore(STORE).put(v, k);
     tx.oncomplete = () => res();
-    tx.onerror = () => rej(tx.error);
+    tx.onabort = tx.onerror = () => rej(tx.error);
   });
 }
 
@@ -44,23 +44,29 @@ async function loadState() {
 }
 
 let UNDO = null, saveQueue = Promise.resolve();
-function sv() {
+function sv(strict=false) {
   const snap = JSON.parse(JSON.stringify(ST));
   const run = saveQueue.then(async () => {
     try { await dbSet('state', snap); }
-    catch (e) { try { localStorage.setItem('sarafi_state', JSON.stringify(snap)); } catch (_) { ntf('ذخیره انجام نشد'); } }
+    catch (e) { if(strict) throw e; try { localStorage.setItem('sarafi_state', JSON.stringify(snap)); } catch (_) { ntf('ذخیره انجام نشد'); } }
   });
   saveQueue = run.catch(() => {});
   return run.then(() => {
+
     if (typeof ghSchedule === 'function') ghSchedule();
     if (typeof schedulePublish === 'function') schedulePublish();
   });
 }
 async function commit(fn, msg) {
   const before = JSON.stringify(ST);
-  try { fn(); } catch (e) { ntf(e.message); return false; }
+  try { fn(); } catch (e) { ST=JSON.parse(before);ntf(e.message); return false; }
+  const owner=ST,write=sv(true),pending=saveQueue;
+  try { await write; } catch {
+    if (ST===owner && pending===saveQueue) ST=JSON.parse(before);
+    ntf('ثبت روی دستگاه تأیید نشد. فضای ذخیره‌سازی را بررسی کنید.');
+    return false;
+  }
   UNDO = before;
-  await sv();
   closeSheet();
   render();
   ntf(msg, true);
@@ -96,24 +102,44 @@ async function doBackup() {
     ntf('فایل پشتیبان آماده شد');
   }
 }
+// Validate before replacement. The old ledger stays visible until IndexedDB confirms the write.
+function restoreCandidate(d){
+  const obj=x=>x&&typeof x==='object'&&!Array.isArray(x)&&!Object.hasOwn(x,'__proto__');
+  const arrays=['openings','rates','deals','moves','spends','swaps','counts','bridge'];
+  if(!obj(d)||d.sarafiEnc!=null||!Array.isArray(d.deals)||(d.v!=null&&![1,2,3].includes(d.v))||
+    (d.settings!=null&&!obj(d.settings))||(d.bridgeDone!=null&&!obj(d.bridgeDone))||
+    arrays.some(k=>(Object.hasOwn(d,k)||d.v===3)&&(!Array.isArray(d[k])||!d[k].every(obj))))
+    throw Error('ساختار نسخهٔ پشتیبان معتبر نیست.');
+  return normalize(d);
+}
+async function replaceLedger(next,backupKey,valid){
+  const queue=saveQueue,owner=ST;
+  const check=()=>{
+    if(__appLocked||owner!==ST||queue!==saveQueue||!valid())throw Error('دفتر یا اتصال تغییر کرد. دوباره بررسی کنید.');
+  };
+  await queue;check();
+  await dbSet(backupKey,JSON.parse(JSON.stringify(owner)));check();
+  clearTimeout(ghTimer);clearTimeout(pubTimer);
+  if(ghRawCfg().owner){
+    localStorage.setItem(GH_CONFLICT,'1');localStorage.removeItem(GH_SHA);
+  }
+  await dbSet('state',next);
+  if(owner!==ST||queue!==saveQueue)throw Error('دفتر در حین بازیابی تغییر کرد.');
+  ST=next;UNDO=null;
+  if(!__appLocked){applyTheme();closeSheet();render();}
+}
 async function restoreFile(input) {
   try {
-    const f = input.files[0]; if (!f) return;
-    const d = JSON.parse(await f.text());
-    if (d.type !== 'sarafi-backup' || !d.state) throw new Error('این فایل پشتیبان «صرافی» نیست');
-    if (!confirm('همهٔ داده‌های فعلی با فایل پشتیبان جایگزین شود؟')) return;
-    await dbSet('state_before_restore', JSON.parse(JSON.stringify(ST)));
-    ST = normalize(d.state);
-    applyTheme();
-    await sv();
-    closeSheet();
-    render();
+    const f=input.files[0];if(!f)return;
+    const owner=ST,queue=saveQueue;
+    const d=JSON.parse(await f.text());
+    if(d.type!=='sarafi-backup'||!d.state||d.version>3)throw Error();
+    const next=restoreCandidate(d.state);
+    if(!confirm('همهٔ داده‌های فعلی با فایل پشتیبان جایگزین شود؟'))return;
+    await replaceLedger(next,'state_before_restore',()=>ST===owner&&queue===saveQueue);
     ntf('بازیابی انجام شد');
-  } catch (e) {
-    ntf(e.message || 'فایل نامعتبر است');
-  } finally {
-    input.value = '';
-  }
+  }catch{ntf('بازیابی تأیید نشد. فایل و فضای ذخیره‌سازی را بررسی کنید.');}
+  finally{input.value='';}
 }
 
 // ============================================================
@@ -137,36 +163,73 @@ async function pinDeriveWrapKey(pin, wrapSaltB64) {
   return crypto.subtle.deriveKey({ name: 'PBKDF2', salt: s2b(wrapSaltB64), iterations: 200000, hash: 'SHA-256' }, km, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
 }
 function ghRawCfg() { try { return JSON.parse(localStorage.getItem(GH_KEY) || '{}') || {}; } catch (e) { return {}; } }
+let ghGeneration = 0;
+const ghDest = c => (c.owner + '/' + c.repo).toLowerCase();
+const ghStamp = () => localStorage.getItem(GH_KEY);
 function ghCfg() {
   if (__appLocked) return {};
-  const raw = ghRawCfg();
-  if (raw && raw.enc) {
-    const sec = __ghSecretCache || {};
-    return { owner: raw.owner || '', repo: raw.repo || '', token: sec.token || '', pass: sec.pass || '' };
-  }
-  return raw;
+  const raw = ghRawCfg() || {};
+  const sec = __ghSecretCache?.stamp === ghStamp() ? __ghSecretCache : null;
+  const meta = { owner: raw.owner || '', repo: raw.repo || '' };
+  if (sec) return { ...meta, ...sec.values };
+  // Old installations can hold the only copy of a recovery password.
+  // Never send from an old unconfirmed configuration or silently erase it.
+  if (!raw.enc && !raw.session && raw.token) return { ...meta, token: raw.token, pass: raw.pass || '' };
+  return meta;
 }
-async function persistGhCfg(c) {
-  const clean = { owner: c.owner || '', repo: c.repo || '' };
-  __ghSecretCache = { token: c.token || '', pass: c.pass || '' };
-  if (pinEnabled() && __pinWrapKey && crypto && crypto.subtle) {
+function stopGh() {
+  ghGeneration++;
+  clearTimeout(ghTimer);clearTimeout(pubTimer);
+  __ghSecretCache = null;
+}
+function clearTracking(){
+  for (const k of [GH_SHA, GH_CONFLICT, GH_LAST, 'sarafi_pub','sarafi_bridge_invalid','sarafi_backup_failed']) localStorage.removeItem(k);
+}
+async function persistGhCfg(c, current = () => true) {
+  const clean = { owner:c.owner, repo:c.repo };
+  const secrets = { token:c.token, pass:c.pass || '', approved:c.approved===true, share:c.share===true };
+  const stamp=ghStamp(),generation=ghGeneration;
+  if (pinEnabled()) {
+    if (!__pinWrapKey || !crypto.subtle) throw Error('قفل را دوباره باز کنید.');
     const iv = crypto.getRandomValues(new Uint8Array(12));
-    const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, __pinWrapKey, new TextEncoder().encode(JSON.stringify(__ghSecretCache)));
-    localStorage.setItem(GH_KEY, JSON.stringify({ ...clean, enc: { v: 1, iv: b2s(iv), data: b2s(ct) } }));
+    const ct = await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:new TextEncoder().encode(ghDest(clean))},
+      __pinWrapKey,new TextEncoder().encode(JSON.stringify(secrets)));
+    clean.enc = {v:2,iv:b2s(iv),data:b2s(ct)};
   } else {
-    localStorage.setItem(GH_KEY, JSON.stringify({ ...clean, token: c.token || '', pass: c.pass || '' }));
+    clean.session = b2s(crypto.getRandomValues(new Uint8Array(16)));
   }
+  if (!current() || stamp!==ghStamp() || generation!==ghGeneration || __appLocked) throw Error('تنظیمات تغییر کرد.');
+  const encoded = JSON.stringify(clean);
+  localStorage.setItem(GH_KEY,encoded);
+  stopGh();
+  __ghSecretCache = {stamp:encoded,values:secrets};
 }
 async function unlockGhSecrets(wrapKey) {
-  const raw = ghRawCfg();
-  if (raw && raw.enc && wrapKey) {
-    try {
-      const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: s2b(raw.enc.iv) }, wrapKey, s2b(raw.enc.data));
-      const sec = JSON.parse(new TextDecoder().decode(pt));
-      __ghSecretCache = { token: sec.token || '', pass: sec.pass || '' };
-    } catch (e) { __ghSecretCache = null; }
-  } else if (raw && (raw.token || raw.pass) && wrapKey && pinEnabled()) {
-    await persistGhCfg(raw);
+  const raw=ghRawCfg(),stamp=ghStamp();
+  if (!raw?.enc || !wrapKey) return;
+  try {
+    const alg={name:'AES-GCM',iv:s2b(raw.enc.iv)};
+    if (raw.enc.v===2) alg.additionalData=new TextEncoder().encode(ghDest(raw));
+    else if (raw.enc.v!==1) throw Error();
+    const pt=await crypto.subtle.decrypt(alg,wrapKey,s2b(raw.enc.data));
+    const sec=JSON.parse(new TextDecoder().decode(pt));
+    if (stamp===ghStamp()) __ghSecretCache={stamp,values:{token:sec.token,pass:sec.pass||'',
+      approved:raw.enc.v===2 && sec.approved===true,share:raw.enc.v===2 && sec.share===true}};
+  } catch { __ghSecretCache=null; }
+}
+async function switchPin(next,key,previous) {
+  if (ghRawCfg()?.enc && !previous.token) return ntf('ابتدا دسترسی به رمز پشتیبان قبلی را بررسی کنید.');
+  const old=localStorage.getItem(PIN_KEY),prevKey=__pinWrapKey;
+  if (!next && previous.token && !confirm('پس از حذف قفل، توکن و رمز پشتیبان فقط تا بستن برنامه در حافظه می‌مانند. نسخهٔ رمز را دارید؟')) return false;
+  try {
+    if (next) localStorage.setItem(PIN_KEY,JSON.stringify(next));else localStorage.removeItem(PIN_KEY);
+    __pinWrapKey=key;
+    if (previous.token) await persistGhCfg(previous);
+    return true;
+  } catch {
+    __pinWrapKey=__appLocked?null:prevKey;
+    if (old) localStorage.setItem(PIN_KEY,old);else localStorage.removeItem(PIN_KEY);
+    ntf('تغییر قفل انجام نشد. فضای ذخیره‌سازی را بررسی کنید.');return false;
   }
 }
 
@@ -194,9 +257,7 @@ async function savePin() {
   const salt = b2s(crypto.getRandomValues(new Uint8Array(16))), wrapSalt = b2s(crypto.getRandomValues(new Uint8Array(16)));
   const hash = await pinDeriveHash(p1, salt);
   const wk = await pinDeriveWrapKey(p1, wrapSalt);
-  localStorage.setItem(PIN_KEY, JSON.stringify({ v: 1, salt, wrapSalt, hash }));
-  __pinWrapKey = wk;
-  if (prevGh && (prevGh.owner || prevGh.token)) await persistGhCfg(prevGh);
+  if (!await switchPin({v:1,salt,wrapSalt,hash},wk,prevGh)) return;
   closeSheet();
   render();
   ntf('قفل برنامه فعال شد');
@@ -207,9 +268,7 @@ async function disablePin() {
   if (!cur) return errIn('pin_cur', 'رمز فعلی را وارد کنید');
   if (await pinDeriveHash(cur, cfg.salt) !== cfg.hash) return errIn('pin_cur', 'رمز فعلی اشتباه است');
   const prevGh = ghCfg();
-  localStorage.removeItem(PIN_KEY);
-  __pinWrapKey = null;
-  if (prevGh && (prevGh.owner || prevGh.token)) await persistGhCfg(prevGh);
+  if (!await switchPin(null,null,prevGh)) return;
   closeSheet();
   render();
   ntf('قفل برنامه حذف شد');
@@ -217,6 +276,7 @@ async function disablePin() {
 function lockNow() {
   if (!pinEnabled()) return;
   closeSheet();
+  stopGh();
   __appLocked = true;
   __pinWrapKey = null;
   __ghSecretCache = null;
@@ -248,8 +308,8 @@ async function unlockApp() {
     render();
     setTimeout(() => { if (!__appLocked && typeof fetchMarketRates === 'function') fetchMarketRates(false); }, 1200);
     if (ghOn()) {
-      setTimeout(() => { if (!__appLocked && ghOn() && (Date.now() - (+localStorage.getItem(GH_LAST) || 0)) > 6 * 3600e3) ghBackup(true); }, 6000);
-      setTimeout(() => { if (!__appLocked && ghOn()) { fetchSfInbox(); publishStatus().catch(() => {}); } }, 3000);
+      setTimeout(() => { if (!__appLocked && backupOn() && (Date.now() - (+localStorage.getItem(GH_LAST) || 0)) > 6 * 3600e3) ghBackup(true); }, 6000);
+      setTimeout(() => { if (!__appLocked && bridgeOn()) { fetchSfInbox(); publishStatus().catch(() => {}); } }, 3000);
     }
   } catch (e) {
     if (errEl) { errEl.textContent = 'خطا در بررسی رمز'; errEl.style.display = 'block'; }
@@ -257,6 +317,7 @@ async function unlockApp() {
 }
 function resetLockOnly() {
   if (!confirm('قفل برنامه و تنظیمات GitHub روی این دستگاه حذف می‌شود؛ داده‌های دفتر ارز در این دستگاه حفظ می‌ماند. ادامه؟')) return;
+  stopGh();clearTracking();
   localStorage.removeItem(PIN_KEY);
   localStorage.removeItem(GH_KEY);
   localStorage.removeItem(GH_LAST);
@@ -271,7 +332,9 @@ function resetLockOnly() {
   ntf('قفل و توکن دستگاه حذف شد');
 }
 
-function ghOn() { const c = ghCfg(); return !!(c.owner && c.repo && c.token); }
+function ghOn() { const c = ghCfg(); return !!(c.approved && c.owner && c.repo && c.token); }
+function backupOn(){return ghOn()&&!!ghCfg().pass?.trim();}
+function bridgeOn(){return ghOn()&&ghCfg().share===true;}
 const b2s = b => { let s = ''; const u = new Uint8Array(b); for (let i = 0; i < u.length; i += 32768) s += String.fromCharCode.apply(null, u.subarray(i, i + 32768)); return btoa(s); };
 const s2b = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
 
@@ -289,57 +352,84 @@ async function ghDec(e, pass) {
   const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: s2b(e.iv) }, await ghKey(pass, s2b(e.salt), 'decrypt', iter), s2b(e.data));
   return JSON.parse(new TextDecoder().decode(pt));
 }
-function ghFetch(path, opt) {
-  const c = ghCfg(); opt = opt || {};
-  const h = { 'Authorization': 'Bearer ' + c.token, 'Accept': opt.accept || 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' };
-  if (opt.body) h['Content-Type'] = 'application/json';
-  const ctrl = new AbortController();
-  const tm = setTimeout(() => ctrl.abort(), 15000);
-  return fetch('https://api.github.com/repos/' + encodeURIComponent(c.owner) + '/' + encodeURIComponent(c.repo) + path, {
-    method: opt.method || 'GET', cache: 'no-store', headers: h, body: opt.body, signal: ctrl.signal
-  }).finally(() => clearTimeout(tm));
+function ghContext(){
+  const cfg=ghCfg();
+  if (!ghOn()) throw Error('اتصال خصوصی GitHub را در تنظیمات تأیید کنید.');
+  return {cfg,generation:ghGeneration,stamp:ghStamp()};
 }
+function assertCurrent(ctx){
+  if (__appLocked || ctx.generation!==ghGeneration || ctx.stamp!==ghStamp() || ctx.valid && !ctx.valid())
+    throw Error('اتصال یا دفتر تغییر کرد. دوباره بررسی کنید.');
+}
+async function ghRequest(ctx,path,opt={}){
+  assertCurrent(ctx);
+  const c=ctx.cfg;
+  if (!/^[a-zA-Z0-9-]+$/.test(c.owner)||!/^[a-zA-Z0-9_.-]+$/.test(c.repo)||/^\.{1,2}$/.test(c.repo)||!c.token)
+    throw Error('نام مالک، نام مخزن و توکن را بررسی کنید.');
+  const headers={Authorization:'Bearer '+c.token, Accept:opt.accept||'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'};
+  if(opt.body)headers['Content-Type']='application/json';
+  const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),15000);
+  try{
+    const r=await fetch('https://api.github.com/repos/'+c.owner+'/'+c.repo+path,{
+      method:opt.method||'GET',body:opt.body,headers,cache:'no-store',signal:ctrl.signal,credentials:'omit',redirect:'error',referrerPolicy:'no-referrer'
+    });
+    const text=r.ok?await r.text():'';
+    assertCurrent(ctx);
+    return {ok:r.ok,status:r.status,json:()=>JSON.parse(text),text:()=>text};
+  }finally{clearTimeout(timer);}
+}
+async function verifyPrivate(ctx){
+  const r=await ghRequest(ctx,'');
+  if(!r.ok)throw Error(ghErr(r));
+  const repo=r.json();
+  if(repo.private!==true || repo.full_name?.toLowerCase()!==ghDest(ctx.cfg)) throw Error('فقط مخزن خصوصی با نام دقیق پذیرفته می‌شود.');
+}
+async function ghFetch(ctx,path,opt){
+  await verifyPrivate(ctx);
+  return ghRequest(ctx,path,opt);
+}
+
 function ghErr(r) {
   return r.status === 401 ? 'توکن نامعتبر یا منقضی است'
-    : r.status === 403 ? 'توکن اجازهٔ نوشتن در این ریپو را ندارد'
+    : r.status === 403 ? 'مجوز دسترسی یا محدودیت GitHub را بررسی کنید'
     : r.status === 404 ? 'ریپو پیدا نشد یا توکن به آن دسترسی ندارد'
     : 'خطای GitHub (' + r.status + ')';
 }
 function ghBackup(silent) {
-  if (!ghOn() || __appLocked) return Promise.resolve(false);
+  if (!backupOn()) { if (!silent) ntf('ابتدا تنظیمات اتصال و رمز پشتیبان را ذخیره کنید.'); return Promise.resolve(false); }
+  const ctx=ghContext();
   return ghRun(async () => {
-    if (!ghOn() || __appLocked || ghBusy) return false;
+    if (!backupOn() || ghBusy || ctx.generation!==ghGeneration) return false;
     ghBusy = true;
     try {
       await saveQueue;
       const hasData = !!(ST.started || ST.deals.length || ST.openings.length || ST.spends.length || ST.swaps.length);
       if (silent && !hasData) return false;
-      const c = ghCfg();
-      const payload = JSON.stringify(c.pass ? await ghEnc(ST, c.pass) : ST);
+      assertCurrent(ctx);
+      const owner=ST,queue=saveQueue;
+      ctx.valid=()=>owner===ST && queue===saveQueue;
+      const snapshot=JSON.parse(JSON.stringify(ST));
+      const payload=JSON.stringify(await ghEnc(snapshot,ctx.cfg.pass));
       const knownSha = localStorage.getItem(GH_SHA) || '';
-      let forceOverwrite = false;
+      const review=localStorage.getItem(GH_CONFLICT)==='1';
+      if(review&&silent)return false;
+      let approvedSha=null;
       for (let i = 0; i < 3; i++) {
         let sha;
-        const g = await ghFetch('/contents/' + GH_FILE);
-        if (g.ok) sha = (await g.json()).sha;
-        else if (g.status !== 404) throw new Error(ghErr(g));
-        if (i === 0 && sha && sha !== knownSha) {
-          if (silent) {
-            localStorage.setItem(GH_CONFLICT, '1');
-            const el = $('gh-status'); if (el) el.textContent = ghStatusText();
-            return false;
-          }
-          if (!confirm('نسخهٔ GitHub از دستگاه دیگری تغییر کرده است. با نسخهٔ این دستگاه جایگزین شود؟')) return false;
-          forceOverwrite = true;
+        const g = await ghFetch(ctx,'/contents/' + GH_FILE);
+        if (g.ok) {
+          const info=g.json();
+          if(info.type!=='file'||!/^[a-f0-9]{40}$/.test(info.sha))throw Error('نسخهٔ مقصد معتبر نیست.');
+          sha=info.sha;
         }
-        if (i > 0 && sha && sha !== knownSha && !forceOverwrite) {
-          localStorage.setItem(GH_CONFLICT, '1');
-          const el = $('gh-status'); if (el) el.textContent = ghStatusText();
-          if (!silent) ntf('تعارض نسخه در GitHub؛ دوباره تلاش کنید');
-          return false;
+        else if (g.status !== 404) throw new Error(ghErr(g));
+        if ((review||(sha||'')!==knownSha) && approvedSha!==(sha||'')) {
+          localStorage.setItem(GH_CONFLICT,'1');
+          if (silent || i>0 || !confirm('نسخهٔ مقصد تغییر کرده یا حذف شده است. پشتیبان فعلی جای آن نوشته شود؟')) return false;
+          approvedSha=sha||'';
         }
         const t = today();
-        const p = await ghFetch('/contents/' + GH_FILE, {
+        const p = await ghFetch(ctx,'/contents/' + GH_FILE, {
           method: 'PUT',
           body: JSON.stringify({
             message: `صرافی ${t.y}/${t.m + 1}/${t.d} ${new Date().toTimeString().slice(0, 5)} — ${APP_VERSION}`,
@@ -348,10 +438,11 @@ function ghBackup(silent) {
           })
         });
         if (p.ok) {
-          const res = await p.json().catch(() => null);
-          const newSha = res && res.content && res.content.sha;
-          if (newSha) localStorage.setItem(GH_SHA, newSha); else localStorage.removeItem(GH_SHA);
-          localStorage.removeItem(GH_CONFLICT);
+          const newSha=p.json()?.content?.sha;
+          if (!/^[a-f0-9]{40}$/.test(newSha)) throw Error('ثبت پشتیبان تأیید نشد.');
+          assertCurrent(ctx);
+          localStorage.setItem(GH_SHA,newSha);
+          localStorage.removeItem(GH_CONFLICT);localStorage.removeItem('sarafi_backup_failed');
           localStorage.setItem(GH_LAST, String(Date.now()));
           const el = $('gh-status'); if (el) el.textContent = ghStatusText();
           if (!silent) ntf('پشتیبان در GitHub ذخیره شد');
@@ -361,34 +452,75 @@ function ghBackup(silent) {
       }
       throw new Error('تداخل هم‌زمان در GitHub؛ دوباره تلاش کنید');
     } catch (e) {
+      try{assertCurrent(ctx);localStorage.setItem('sarafi_backup_failed','1');}catch{}
       if (!silent) ntf('پشتیبان GitHub: ' + ((e && e.name === 'AbortError') ? 'زمان اتصال تمام شد' : (e.message || 'اتصال برقرار نشد')));
       return false;
     } finally {
       ghBusy = false;
+      const status=$('gh-status');if(status)status.textContent=ghStatusText();
     }
   });
 }
 
 // Bridge with «سرمایه» (same private repo; plaintext JSON required by Sarmaye-APP)
-async function ghFileRead(file) {
-  const g = await ghFetch('/contents/' + file);
-  if (g.status === 404) return { sha: null, data: null };
-  if (!g.ok) throw new Error(ghErr(g));
-  const j = await g.json();
-  let data = null;
-  try { data = JSON.parse(new TextDecoder().decode(s2b(j.content.replace(/\n/g, '')))); } catch (e) {}
-  return { sha: j.sha, data };
-}
-async function ghFileWrite(file, obj, msg, sha) {
-  return ghFetch('/contents/' + file, {
-    method: 'PUT',
-    body: JSON.stringify({ message: msg, content: b2s(new TextEncoder().encode(JSON.stringify(obj))), sha: sha || undefined })
+function validateInbox(data) {
+  const obj=x=>x&&typeof x==='object'&&!Array.isArray(x);
+  return obj(data)&&Object.keys(data).length===1&&obj(data.items)&&Object.entries(data.items).every(([id,it])=>{
+    const d=it?.date;
+    return /^[\w.:-]{1,249}$/.test(id)&&!Object.hasOwn(Object.prototype,id)&&obj(it)&&it.id===id&&
+      ['pay','recv'].includes(it.kind)&&Number.isSafeInteger(it.a)&&it.a>0&&obj(d)&&
+      [d.y,d.m,d.d].every(Number.isInteger)&&d.y>=1300&&d.y<1500&&d.m>=0&&d.m<12&&d.d>=1&&d.d<=jMonthLen(d.y,d.m)&&
+      typeof it.bank==='string'&&typeof it.acc==='string'&&Number.isSafeInteger(it.createdAt)&&it.createdAt>0;
   });
 }
+function validStatus(st){
+  if(!st||st.v!==2||!Number.isSafeInteger(st.at)||st.at<=0||st.at>Date.now()+300000||
+    !Number.isSafeInteger(st.target)||!Array.isArray(st.spends))return false;
+  const seen=new Set();
+  for(const x of st.spends){
+    const d=x?.date;
+    if(!x?.id||seen.has(x.id)||!Number.isFinite(x.toman)||x.toman<=0||!d||
+      ![d.y,d.m,d.d].every(Number.isInteger)||d.y<1380||d.y>=1500||d.m<0||d.m>11||d.d<1||d.d>jMonthLen(d.y,d.m))return false;
+    seen.add(x.id);
+  }
+  if(st.receipts==null)return st.phase==null&&st.revision==null;
+  if(!['active','cleared','advance'].includes(st.phase)||(st.phase==='cleared'&&st.target!==0)||
+    !Number.isSafeInteger(st.revision)||st.revision<1)return false;
+  const refs=new Set();
+  for(const k of ['settled','waiting','ignored']){
+    if(!Array.isArray(st.receipts[k]))return false;
+    for(const id of st.receipts[k]){
+      if(typeof id!=='string'||!id||refs.has(id))return false;
+      refs.add(id);
+    }
+  }
+  return true;
+}
+async function ghFileRead(ctx,file) {
+  if (!bridgeOn()) throw Error('تبادل غیرفعال است');
+  const g=await ghFetch(ctx,'/contents/'+file);
+  if(g.status===404)return {sha:null,data:null};
+  if(!g.ok)throw Error(ghErr(g));
+  const j=g.json();
+  if(j.type!=='file'||j.encoding!=='base64'||!/^[a-f0-9]{40}$/.test(j.sha)||!j.content)throw Error('فایل مقصد معتبر نیست');
+  const data=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(s2b(j.content)));
+  if(file==='sarafi-inbox.json'?!validateInbox(data):!validStatus(data))throw Error('ساختار فایل پشتیبانی نمی‌شود');
+  assertCurrent(ctx);
+  return {sha:j.sha,data};
+}
+async function ghFileWrite(ctx,file,obj,msg,sha) {
+  if(!bridgeOn()||!['sarafi-inbox.json','sarafi-status.json'].includes(file))throw Error('تبادل غیرفعال است');
+  const result=await ghFetch(ctx,'/contents/'+file,{method:'PUT',body:JSON.stringify({message:msg,content:b2s(new TextEncoder().encode(JSON.stringify(obj))),sha:sha||undefined})});
+  if(result.ok&&!/^[a-f0-9]{40}$/.test(result.json()?.content?.sha))throw Error('ارسال تأیید نشد');
+  assertCurrent(ctx);
+  return result;
+}
 async function fetchSfInbox() {
-  if (!ghOn() || __appLocked) return 0;
+  if (!bridgeOn() || __appLocked) return 0;
   try {
-    const { data } = await ghFileRead('sarafi-inbox.json');
+    const ctx=ghContext(),owner=ST;ctx.valid=()=>ST===owner;
+    const { data } = await ghFileRead(ctx,'sarafi-inbox.json');
+    assertCurrent(ctx);
     const items = (data && data.items) || {};
     let n = 0;
     Object.values(items).forEach(it => {
@@ -398,14 +530,20 @@ async function fetchSfInbox() {
     return n;
   } catch (e) { return 0; }
 }
-function sfInboxRemove(id) {
-  if (!ghOn() || __appLocked) return Promise.resolve(false);
+function sfInboxRemove(id,expected) {
+  if (!bridgeOn() || __appLocked) return Promise.resolve(false);
+  const ctx=ghContext();
   return ghRun(async () => {
+    assertCurrent(ctx);
+    ctx.valid=()=>!!ST.bridgeDone[id];
     for (let i = 0; i < 3; i++) {
-      const { sha, data } = await ghFileRead('sarafi-inbox.json');
+      const { sha, data } = await ghFileRead(ctx,'sarafi-inbox.json');
       if (!data || !data.items || !data.items[id]) return true;
+      const item=data.items[id];
+      if(!expected||expected.id!==id||['a','kind','bank','acc','createdAt'].some(k=>item[k]!==expected[k])||
+        ['y','m','d'].some(k=>item.date[k]!==expected.date?.[k]))return false;
       delete data.items[id];
-      const p = await ghFileWrite('sarafi-inbox.json', data, 'صندوق صرافی — ثبت شد', sha);
+      const p = await ghFileWrite(ctx,'sarafi-inbox.json', data, 'صندوق صرافی — ثبت شد', sha);
       if (p.ok) return true;
       if (p.status !== 409 && p.status !== 422) return false;
     }
@@ -414,9 +552,11 @@ function sfInboxRemove(id) {
 }
 let pubTimer = null;
 function publishStatus() {
-  if (!ghOn() || __appLocked || !bridgeReady()) return Promise.resolve(false);
+  if (!bridgeOn() || __appLocked || !bridgeReady()) return Promise.resolve(false);
+  const ctx=ghContext();
   return ghRun(async () => {
-    if (!ghOn() || __appLocked || !bridgeReady()) return false;
+    assertCurrent(ctx);
+    if (!bridgeOn() || __appLocked || !bridgeReady()) return false;
     const by = {}; let value = 0, cost = 0; const sc = {};
     ['EUR', 'USD'].forEach(c => {
       const v = vault(c); sc[c] = v.spendCost;
@@ -427,15 +567,16 @@ function publishStatus() {
     const E = vault('EUR');
     const st = {
       v: 2, target: bridgeTarget(), eur: E.amt, mkt: E.mkt, value, cost, byCur: by,
-      spends: ST.spends.map(s => ({ id: s.id, date: s.date, cur: s.cur, amt: s.amt, toman: sc[s.cur][s.id] || 0, cat: s.cat, note: s.note })),
+      spends: ST.spends.map(s => ({ id: s.id, date: s.date, cur: s.cur, amt: s.amt, toman: sc[s.cur][s.id] || 0, cat: s.cat })),
       // Amount and acknowledgements must describe the same in-memory snapshot.
       receipts: settlementReceipt(),
       phase: bridgeFunded() ? 'active' : bridgeAdvance() ? 'advance' : 'cleared',
       ready: true, at: Date.now()
     };
     const owner=ST, queue=saveQueue;
-    const { sha, data: prev } = await ghFileRead('sarafi-status.json');
-    if (ST!==owner || queue!==saveQueue || !ghOn() || __appLocked) return false;
+    ctx.valid=()=>ST===owner&&queue===saveQueue;
+    const { sha, data: prev } = await ghFileRead(ctx,'sarafi-status.json');
+    if (ST!==owner || queue!==saveQueue || !bridgeOn() || __appLocked) return false;
     // Never retry a stale snapshot over another writer's newer confirmation.
     if (sha && (!prev || !Number.isSafeInteger(prev.at))) return false;
     if (prev?.at) {
@@ -450,8 +591,13 @@ function publishStatus() {
       st.at = Math.max(st.at, prev.at + 1);
     }
     st.revision = (Number.isSafeInteger(prev?.revision) ? prev.revision : 0) + 1;
-    const p = await ghFileWrite('sarafi-status.json', st, 'وضعیت صرافی', sha);
+    if(!validStatus(st)){
+      localStorage.setItem('sarafi_bridge_invalid','1');
+      return false;
+    }
+    const p = await ghFileWrite(ctx,'sarafi-status.json', st, 'وضعیت صرافی', sha);
     if (p.ok) {
+      localStorage.removeItem('sarafi_bridge_invalid');
       try { localStorage.setItem('sarafi_pub', JSON.stringify({ at: st.at, target: st.target })); } catch (e) {}
       if (typeof TAB !== 'undefined' && TAB === 'vault') render();
       return true;
@@ -459,91 +605,116 @@ function publishStatus() {
     return false;
   });
 }
-function schedulePublish() { if (!ghOn() || __appLocked) return; clearTimeout(pubTimer); pubTimer = setTimeout(() => publishStatus().catch(() => {}), 20000); }
-function copyTok(id) {
-  const v = val(id); if (!v) return ntf('توکنی وارد نشده');
-  (navigator.clipboard ? navigator.clipboard.writeText(v) : Promise.reject())
-    .then(() => ntf('توکن کپی شد؛ در اپ دیگر بچسبانید'))
-    .catch(() => { const el = $(id); el.type = 'text'; el.select(); ntf('توکن را انتخاب و کپی کنید'); });
+function schedulePublish() { if (!bridgeOn() || __appLocked) return; clearTimeout(pubTimer); pubTimer = setTimeout(() => publishStatus().catch(() => {}), 20000); }
+function ghSchedule() {
+  if (!backupOn()) return;
+  clearTimeout(ghTimer);ghTimer=setTimeout(()=>ghBackup(true),15000);
 }
-function ghSchedule() { if (!ghOn() || __appLocked) return; clearTimeout(ghTimer); ghTimer = setTimeout(() => ghBackup(true), 15000); }
 function ghStatusText() {
-  if (!ghOn()) return 'غیرفعال — بدون VPN کار می‌کند';
-  if (localStorage.getItem(GH_CONFLICT) === '1') return '⚠️ تعارض: نسخهٔ جدیدتری در GitHub هست — قبل از پشتیبان بررسی یا بازیابی کنید';
-  const c = ghCfg(); const l = +localStorage.getItem(GH_LAST) || 0;
-  return `فعال — ${c.owner}/${c.repo}${c.pass ? '، رمزنگاری‌شده' : ''}؛ ` + (l ? 'آخرین پشتیبان ' + new Date(l).toLocaleString('fa-IR') : 'هنوز پشتیبانی ثبت نشده');
+  const c=ghCfg();
+  if (!ghOn()) return c.owner?'برای ادامه، اتصال خصوصی را در تنظیمات تأیید کنید.':'غیرفعال';
+  if (!backupOn()) return 'ارسال پشتیبان متوقف است. رمز پشتیبان را تنظیم کنید.';
+  if (localStorage.getItem(GH_CONFLICT)==='1') return 'نسخهٔ مقصد تغییر کرده است. قبل از ارسال، تاریخچه را بررسی کنید.';
+  const last=+localStorage.getItem(GH_LAST)||0;
+  return (localStorage.getItem('sarafi_backup_failed')?'آخرین تلاش تأیید نشد. اتصال و مجوز مخزن را بررسی کنید. ':'')+'پشتیبان رمزدار'+(pinEnabled()?'':' تا بستن اپ')+' · '+(last?'آخرین ارسال تأییدشده '+new Date(last).toLocaleString('fa-IR'):'هنوز ارسالی تأیید نشده است.');
 }
-function openGhSheet() {
-  let c = ghCfg();
-  if (!c.token) {
-    for (const k of ['srm_gh_cfg', 'amlak_gh_cfg']) {
-      try { const s = JSON.parse(localStorage.getItem(k) || '{}'); if (s.token) { c = { owner: s.owner, repo: s.repo, token: s.token }; break; } } catch (e) {}
-    }
-  }
-  openSheet(`${sheetHead('پشتیبان GitHub', 'بدون VPN؛ هر پشتیبان یک نسخه در تاریخچه')}
-  <details><summary class="dim" style="cursor:pointer">راهنمای یک‌باره</summary><p class="dim" style="line-height:2">همان ریپوی خصوصی و توکنی که برای «سرمایه» ساخته‌اید کافی است (صرافی در فایل جداگانهٔ <code>sarafi-backup.json</code> ذخیره می‌شود). اگر هنوز نساخته‌اید: ریپوی Private ← Fine-grained token فقط برای همان ریپو با Contents: Read and write.</p></details>
-  ${field('نام کاربری GitHub', `<input id="gh-owner" dir="ltr" value="${esc(c.owner || '')}" placeholder="username">`)}
-  ${field('نام ریپو', `<input id="gh-repo" dir="ltr" value="${esc(c.repo || '')}" placeholder="sarafi-backup">`)}
-  ${field('توکن دسترسی', `<input id="gh-token" type="password" dir="ltr" value="${esc(c.token || '')}">`, 'فقط روی همین دستگاه ذخیره می‌شود')}
-  <button class="btn" onclick="copyTok('gh-token')">📋 کپی توکن (برای «سرمایه» و «املاک»)</button>
-  ${field('رمز رمزنگاری (اختیاری)', `<input id="gh-pass" type="password" dir="ltr" value="${esc(c.pass || '')}">`, 'اگر فراموش شود، پشتیبان‌ها قابل بازیابی نیستند')}
-  <button class="btn pri" onclick="saveGh()">ذخیره و آزمایش اتصال</button>
-  <div class="acts"><button class="btn" onclick="ghBackup(false)">پشتیبان الان</button><button class="btn" onclick="ghHist()">نسخه‌ها و بازیابی</button></div>
-  <div id="gh-hist"></div>
-  ${ghOn() ? `<button class="btn danger" onclick="ghOff()">غیرفعال کردن روی این دستگاه</button>` : ''}
+function openGhSheet(message='') {
+  if (__appLocked) return;
+  const c=ghCfg();
+  openSheet(`${sheetHead('اتصال خصوصی GitHub','پشتیبان صرافی و تبادل با سرمایه')}
+  <p class="dim" id="gh-status">${esc(ghStatusText())}</p>
+  <div id="gh-fields">
+  ${field('مالک مخزن', `<input id="gh-owner" dir="ltr" autocapitalize="none" value="${esc(c.owner||'')}">`)}
+  ${field('نام مخزن خصوصی', `<input id="gh-repo" dir="ltr" autocapitalize="none" value="${esc(c.repo||'')}">`)}
+  ${field('توکن دسترسی', `<input id="gh-token" type="password" dir="ltr" autocomplete="off" placeholder="${c.token?'برای حفظ توکن خالی بگذارید':''}">`, 'فقط برای همین مخزن با دسترسی خواندن و نوشتن Contents')}
+  <button class="btn" id="gh-test" onclick="saveGh(false)">آزمایش اتصال بدون ارسال دادهٔ مالی</button>
+  <p class="dim" role="status" id="gh-feedback">${esc(message)}</p>
+  ${field('رمز جداگانهٔ پشتیبان', `<input id="gh-pass" type="password" autocomplete="new-password" placeholder="${c.pass?'برای حفظ رمز خالی بگذارید':''}">`, 'بدون رمز ارسال پشتیبان متوقف است. رمز را در جای امن نگه دارید.')}
+  ${field('تکرار رمز جدید', '<input id="gh-repeat" type="password" autocomplete="new-password">')}
+  <p class="dim">${pinEnabled()?'توکن و رمز با کلید قفل برنامه ذخیره می‌شوند.':'بدون قفل برنامه، توکن و رمز فقط تا بستن اپ در حافظه می‌مانند.'}</p>
+  <label><input id="gh-share" type="checkbox" ${bridgeOn()?'checked':''}> تبادل با سرمایه از طریق مخزن خصوصی</label>
+  <p class="dim">موجودی ارز، هزینه‌ها و وضعیت تطبیق در فایل‌های جدا و بدون رمزگذاری مشترک مبادله می‌شوند. رمز پشتیبان فقط از فایل پشتیبان محافظت می‌کند. خاموش کردن این گزینه ارسال از سرمایه را متوقف نمی‌کند.</p>
+  <button class="btn pri" id="gh-save" onclick="saveGh(true)">ذخیرهٔ تنظیمات و فعال‌سازی</button></div>
+  ${ghOn()?`<div class="acts"><button class="btn" id="gh-now" onclick="ghBackup(false)" ${backupOn()?'':'disabled'}>پشتیبان رمزدار الآن</button><button class="btn" id="gh-history" onclick="ghHist()">نسخه‌ها و بازیابی</button></div><div id="gh-hist"></div>`:''}
+  ${c.owner?'<button class="btn danger" onclick="ghOff()">قطع اتصال در این دستگاه</button>':''}
   <button class="btn" onclick="openSettings()">بازگشت به تنظیمات</button>`);
+  $('gh-fields').oninput=()=>{
+    $('gh-feedback').textContent='تغییرات هنوز ذخیره نشده است.';
+    for(const id of ['gh-now','gh-history']) if($(id)) $(id).disabled=true;
+    if($('gh-hist'))$('gh-hist').textContent='';
+  };
 }
-async function saveGh() {
-  const c = { owner: val('gh-owner').trim(), repo: val('gh-repo').trim(), token: val('gh-token').trim(), pass: val('gh-pass') };
-  if (!c.owner || !c.repo || !c.token) return ntf('نام کاربری، ریپو و توکن را وارد کنید');
-  await persistGhCfg(c);
-  ntf('آزمایش اتصال…');
-  if (await ghBackup(false)) openGhSheet();
+async function saveGh(activate=false) {
+  const panel=$('gh-fields'),feedback=$('gh-feedback');
+  if(!panel||__appLocked||$('gh-test').disabled)return false;
+  const old=ghCfg(),cfg={owner:val('gh-owner').trim(),repo:val('gh-repo').trim(),token:val('gh-token').trim()};
+  const same=ghDest(cfg)===ghDest(old);
+  if(!cfg.token&&same)cfg.token=old.token;
+  const ctx={cfg,stamp:ghStamp(),generation:ghGeneration,valid:()=>panel.isConnected&&$('ov').classList.contains('on')};
+  const fields=[...panel.querySelectorAll('input,button')];fields.forEach(el=>el.disabled=true);
+  try{
+    if(activate){
+      if(ghRawCfg().enc&&!old.token)throw Error('رمز قبلی باز نشد. پیش از جایگزینی، رمز بازیابی را نگه دارید و اتصال قدیمی را قطع کنید.');
+      const pass=val('gh-pass');
+      if(pass!==val('gh-repeat')||pass&&!pass.trim())throw Error('رمز و تکرار آن را بررسی کنید.');
+      cfg.pass=pass||(same&&old.pass)||'';
+      cfg.share=$('gh-share').checked;cfg.approved=true;
+      if(!cfg.pass&&!confirm('بدون رمز، ارسال پشتیبان فعال نمی‌شود. تنظیمات برای بازیابی یا تبادل ذخیره شود؟'))return false;
+      if(old.pass&&(!pinEnabled()||old.pass!==cfg.pass)&&!confirm('رمز قبلی برای بازیابی لازم است. پیش از ادامه مطمئن شوید آن را در جای امن دارید.'))return false;
+    }
+    feedback.textContent='در حال بررسی مخزن خصوصی…';
+    await verifyPrivate(ctx);assertCurrent(ctx);
+    if(!activate){feedback.textContent='خصوصی بودن مخزن تأیید شد. مجوز نوشتن بررسی نشد و تنظیمات تغییری نکرد.';return true;}
+    await persistGhCfg(cfg,ctx.valid);
+    if(!same||!old.approved)clearTracking();
+    openGhSheet(cfg.pass?'تنظیمات ذخیره شد. برای بررسی اولین ارسال، پشتیبان رمزدار را بزنید.':'تنظیمات ذخیره شد. ارسال پشتیبان تا تعیین رمز غیرفعال است.');
+    return true;
+  }catch(e){
+    feedback.textContent=/[آ-ی]/.test(e.message)?e.message:'اتصال یا ذخیره تأیید نشد. اینترنت و فضای دستگاه را بررسی کنید.';
+    return false;
+  }finally{fields.forEach(el=>el.disabled=false);}
 }
 function ghOff() {
-  if (!confirm('پشتیبان GitHub روی این دستگاه غیرفعال شود؟')) return;
-  localStorage.removeItem(GH_KEY);
-  localStorage.removeItem(GH_LAST);
-  localStorage.removeItem(GH_SHA);
-  localStorage.removeItem(GH_CONFLICT);
-  __ghSecretCache = null;
-  openSettings();
+  if(!confirm('توکن و رمز این دستگاه پاک می‌شوند. رمز بازیابی را نگه دارید. فایل‌های GitHub باقی می‌مانند. ادامه؟'))return;
+  stopGh();localStorage.removeItem(GH_KEY);clearTracking();openSettings();
 }
+
 async function ghHist() {
   const b = $('gh-hist'); b.innerHTML = '<p class="dim">در حال دریافت…</p>';
   try {
-    const r = await ghFetch('/commits?path=' + GH_FILE + '&per_page=15');
+    const ctx=ghContext();
+    const r = await ghFetch(ctx,'/commits?path=' + GH_FILE + '&per_page=15');
     if (!r.ok) throw new Error(ghErr(r));
-    const H = await r.json();
+    const H=r.json();assertCurrent(ctx);
+    if(!Array.isArray(H)||H.some(h=>!/^[a-f0-9]{40}$/.test(h.sha)))throw Error('تاریخچهٔ معتبر دریافت نشد');
     b.innerHTML = H.length ? `<div class="list">${H.map(h => `<button class="row tap" onclick="ghRestore('${h.sha}')"><div class="rb"><b>${esc(new Date(h.commit.committer.date).toLocaleString('fa-IR'))}</b><small>${esc(h.commit.message)}</small></div></button>`).join('')}</div>` : '<p class="dim">هنوز نسخه‌ای وجود ندارد</p>';
   } catch (e) { b.innerHTML = `<p class="owe">${esc(e.message || 'اتصال برقرار نشد')}</p>`; }
 }
 async function ghRestore(sha) {
   try {
-    const r = await ghFetch('/contents/' + GH_FILE + '?ref=' + sha, { accept: 'application/vnd.github.raw+json' });
+    if(!/^[a-f0-9]{40}$/.test(sha))return;
+    const ctx=ghContext(),owner=ST,queue=saveQueue;
+    ctx.valid=()=>owner===ST&&queue===saveQueue;
+    const r = await ghFetch(ctx,'/contents/' + GH_FILE + '?ref=' + sha, { accept: 'application/vnd.github.raw+json' });
     if (!r.ok) throw new Error(ghErr(r));
-    let d = JSON.parse(await r.text());
-    if (d.sarafiEnc === 1 || d.sarafiEnc === 2) {
-      const pass = ghCfg().pass || prompt('رمز رمزنگاری پشتیبان:');
-      if (!pass) return;
-      try { d = await ghDec(d, pass); } catch (e) { return ntf('رمز اشتباه است'); }
+    let d=JSON.parse(r.text());assertCurrent(ctx);
+    if(d.sarafiEnc===1||d.sarafiEnc===2){
+      let plain=null;
+      if(ctx.cfg.pass)try{plain=await ghDec(d,ctx.cfg.pass);}catch{}
+      assertCurrent(ctx);
+      if(!plain){
+        const pass=prompt('رمز همین نسخهٔ پشتیبان را وارد کنید');
+        if(!pass)return;
+        try{plain=await ghDec(d,pass);}catch{return ntf('رمز نادرست یا فایل آسیب‌دیده است');}
+      }
+      d=plain;
     }
-    if (!Array.isArray(d.deals)) return ntf('این نسخه فایل معتبر صرافی نیست');
-    if (!confirm('داده‌های فعلی این دستگاه با این نسخه جایگزین شود؟')) return;
-    await dbSet('state_before_gh_restore', JSON.parse(JSON.stringify(ST)));
-    try {
-      const hd = await ghFetch('/contents/' + GH_FILE);
-      if (hd.ok) { const hj = await hd.json(); if (hj && hj.sha) localStorage.setItem(GH_SHA, hj.sha); }
-      else if (hd.status === 404) localStorage.removeItem(GH_SHA);
-    } catch (_) {}
-    localStorage.removeItem(GH_CONFLICT);
-    ST = normalize(d);
-    applyTheme();
-    await sv();
-    closeSheet();
-    render();
+    assertCurrent(ctx);
+    const next=restoreCandidate(d);
+    if(!confirm('داده‌های فعلی این دستگاه با این نسخه جایگزین شود؟'))return;
+    await replaceLedger(next,'state_before_gh_restore',()=>{assertCurrent(ctx);return true;});
     ntf('بازیابی از GitHub انجام شد');
-  } catch (e) { ntf('بازیابی GitHub: ' + (e.message || 'اتصال برقرار نشد')); }
+  }catch{ntf('بازیابی تأیید نشد. فایل، اتصال و فضای ذخیره‌سازی را بررسی کنید.');}
 }
 
 // ============================================================

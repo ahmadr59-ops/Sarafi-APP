@@ -29,6 +29,7 @@ function openSheet(html){
 function closeSheet(){
   if(!$('ov').classList.contains('on'))return;
 
+  if ($('gh-fields')||$('pin_new')) $('sheet').replaceChildren();
   $('ov').classList.remove('on');document.body.classList.remove('sheet-open');
   const old=sheetOpener;sheetOpener=null;
   (old?.isConnected&&old!==document.body?old:document.querySelector('.tabs .on'))?.focus({preventScroll:true});
@@ -290,7 +291,7 @@ async function saveDeal(id) {
       }
     }, b ? 'معامله ثبت شد و پرداخت به آن وصل شد' : 'معامله ثبت شد');
     window._bid = '';
-    if (ok && b) sfInboxRemove(bid).catch(() => {});
+    if (ok && b) sfInboxRemove(bid,b).catch(() => {});
     if (nd) openDealView(nd.id);
   }
 }
@@ -401,17 +402,18 @@ async function sfAssign(id, dealId) {
     ST.bridge = ST.bridge.filter(x => x.id !== id);
     ST.bridgeDone[id] = 1;
   }, 'به معامله وصل شد');
-  if (ok) sfInboxRemove(id).catch(() => {});
+  if (ok) sfInboxRemove(id,b).catch(() => {});
 }
 async function sfDone(id,dealId,paymentId) {
   const b = ST.bridge.find(x => x.id === id);
   if (!b || !matchingPayments(b,dealId).some(m=>m.p.id===paymentId)) return;
   const ok = await commit(() => { ST.bridge = ST.bridge.filter(x => x.id !== id); ST.bridgeDone[id] = 1; }, 'بسته شد — پرداخت قبلاً در معامله ثبت شده بود');
-  if (ok) sfInboxRemove(id).catch(() => {});
+  if (ok) sfInboxRemove(id,b).catch(() => {});
 }
 async function sfIgnore(id) {
+  const b=ST.bridge.find(x=>x.id===id);if(!b)return;
   const ok = await commit(() => { ST.bridge = ST.bridge.filter(x => x.id !== id); ST.bridgeDone[id] = 'ignored'; }, 'نادیده گرفته شد');
-  if (ok) sfInboxRemove(id).catch(() => {});
+  if (ok) sfInboxRemove(id,b).catch(() => {});
 }
 
 // ---------------- Today's Rate ----------------
@@ -755,7 +757,7 @@ function bridgeCard() {
     ${line('تومانی که هنوز طلبکارم', p.owedToMe, '+ ')}
     ${line('تومانِ دریافتی برای ارزِ هنوز تحویل‌نشده', p.receivedEarly, '− ')}
     <div style="display:flex;justify-content:space-between;border-top:1px solid var(--line);margin-top:6px;padding-top:6px"><span>= حساب «ارز» در سرمایه</span><b>${nf(p.target)}</b></div>
-    <small class="dim">${!ghOn() ? 'پشتیبان GitHub فعال نیست؛ چیزی ارسال نمی‌شود.' : pub ? (pub.target === p.target ? '✓ ارسال شد — ' : '⏳ در صف ارسال (حدود ۲۰ ثانیه) — آخرین ارسال: ') + new Date(pub.at).toLocaleString('fa-IR') : 'هنوز ارسال نشده'}. «سرمایه» این عدد و خرج‌های ارزی را دفعهٔ بعد که باز شود می‌گیرد؛ خرج‌ها آن‌جا «هزینه» ثبت می‌شوند.</small></div>`;
+    <small class="dim">${!bridgeOn() ? 'تبادل با سرمایه از این دستگاه خاموش است.' : localStorage.getItem('sarafi_bridge_invalid')?'گزارش جدید ارسال نشد. تاریخ و بهای خرج‌ها و وضعیت تطبیق را بررسی کنید.': pub ? 'آخرین ارسال تأییدشده به صندوق · '+new Date(pub.at).toLocaleString('fa-IR')+' · دریافت در سرمایه جداگانه بررسی می‌شود.' : 'ارسال به صندوق هنوز تأیید نشده است.'}</small></div>`;
 }
 
 // ---------------- Report & CSV Export ----------------
@@ -832,10 +834,10 @@ function openSettings() {
   ${hasUsd ? '<p class="dim">دلار ثبت‌شده دارید؛ تا وقتی رکورد دلاری هست نمایش داده می‌شود.</p>' : ''}
   <button class="btn pri" onclick="saveSettings()">ذخیره</button>
   <div class="divider"></div><h3 class="sec m0">محل‌های نگهداری ارز</h3><p class="dim">${getLocs().map(l => esc(l.name)).join(' · ')}</p><button class="btn" onclick="openLocsSheet()">مدیریت محل‌های نگهداری</button>
-  <div class="divider"></div><h3 class="sec m0">امنیت و قفل برنامه</h3><p class="dim">${pinEnabled() ? 'فعال — توکن GitHub روی این دستگاه رمزنگاری شده است' : 'غیرفعال — برای محافظت از دسترسی و رمزنگاری توکن، رمز بگذارید'}</p>
+  <div class="divider"></div><h3 class="sec m0">امنیت و قفل برنامه</h3><p class="dim">${pinEnabled() ? 'فعال — تنظیمات جدید GitHub با کلید قفل محافظت می‌شوند' : 'غیرفعال — برای محافظت از دسترسی و رمزنگاری توکن، رمز بگذارید'}</p>
   ${pinEnabled() ? `<div class="acts"><button class="btn" onclick="lockNow()">قفل سریع</button><button class="btn" onclick="openPinSheet()">تغییر / حذف رمز</button></div>` : `<button class="btn" onclick="openPinSheet()">تنظیم رمز ورود</button>`}
-  <div class="divider"></div><h3 class="sec m0">پشتیبان GitHub (بدون VPN)</h3><p class="dim" id="gh-status">${ghStatusText()}</p><button class="btn" onclick="openGhSheet()">تنظیم پشتیبان GitHub</button>
-  <div class="divider"></div><h3 class="sec m0">اتصال به «سرمایه»</h3><p class="dim">${!ghOn() ? 'نیاز به پشتیبان GitHub دارد' : bridgeReady() ? 'فعال — ارزش خالص ارز برای حساب «ارز» و خرج‌های ارزی به‌عنوان هزینه به سرمایه ارسال می‌شود' : 'منتظر ثبت موجودی اولیه یا اولین معاملهٔ تأییدشده'}</p>
+  <div class="divider"></div><h3 class="sec m0">پشتیبان GitHub</h3><p class="dim" id="gh-status">${esc(ghStatusText())}</p><button class="btn" onclick="openGhSheet()">تنظیم پشتیبان GitHub</button>
+  <div class="divider"></div><h3 class="sec m0">اتصال به «سرمایه»</h3><p class="dim">${!bridgeOn() ? 'تبادل از صرافی خاموش است. انتخاب آن در تنظیمات GitHub جداگانه است.' : bridgeReady() ? 'فعال — ارزش خالص ارز برای حساب «ارز» و خرج‌های ارزی به‌عنوان هزینه به سرمایه ارسال می‌شود' : 'منتظر ثبت موجودی اولیه یا اولین معاملهٔ تأییدشده'}</p>
   <div class="divider"></div><h3 class="sec m0">فایل پشتیبان</h3><div class="acts"><button class="btn" onclick="doBackup()">تهیهٔ فایل پشتیبان</button>
   <label class="btn" style="position:relative">بازیابی از فایل<input type="file" accept=".json,application/json" onchange="restoreFile(this)" style="position:absolute;inset:0;opacity:0"></label></div>
   <p class="credit" dir="ltr">Creator : Ahmad Rezazadeh</p>`);
@@ -868,13 +870,13 @@ async function boot() {
   } else {
     render();
     setTimeout(() => { if (!__appLocked && typeof fetchMarketRates === 'function') fetchMarketRates(false); }, 1200);
-    setTimeout(() => { if (ghOn() && (Date.now() - (+localStorage.getItem(GH_LAST) || 0)) > 6 * 3600e3) ghBackup(true); }, 6000);
-    setTimeout(() => { if (ghOn()) { fetchSfInbox(); publishStatus().catch(() => {}); } }, 3000);
+    setTimeout(() => { if (backupOn() && (Date.now() - (+localStorage.getItem(GH_LAST) || 0)) > 6 * 3600e3) ghBackup(true); }, 6000);
+    setTimeout(() => { if (bridgeOn()) { fetchSfInbox(); publishStatus().catch(() => {}); } }, 3000);
   }
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible' && !__appLocked) {
       if (typeof fetchMarketRates === 'function') fetchMarketRates(false);
-      if (ghOn()) fetchSfInbox();
+      if (bridgeOn()) fetchSfInbox();
     }
   });
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
