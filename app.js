@@ -13,8 +13,36 @@ function ntf(m, canUndo) {
   clearTimeout(ntf._t);
   ntf._t = setTimeout(() => { t.classList.remove('on'); if (canUndo) UNDO = null; }, canUndo ? 6000 : 2600);
 }
-function openSheet(html) { $('sheet').innerHTML = html; $('ov').classList.add('on'); document.body.classList.add('sheet-open'); }
-function closeSheet() { $('ov').classList.remove('on'); document.body.classList.remove('sheet-open'); }
+let sheetOpener=null;
+function openSheet(html){
+  const panel=$('sheet'),overlay=$('ov');
+  if(!overlay.classList.contains('on'))sheetOpener=document.activeElement;
+
+  panel.classList.remove('split-panel');
+  panel.innerHTML=html;overlay.classList.add('on');document.body.classList.add('sheet-open');
+  panel.scrollTop=0;panel.tabIndex=-1;
+  panel.setAttribute('aria-label',panel.querySelector('h2')?.textContent||'جزئیات');
+  const first=panel.querySelector('[data-start]')||panel;
+  first.focus({preventScroll:true});
+  if(first.tagName==='INPUT')first.select();
+}
+function closeSheet(){
+  if(!$('ov').classList.contains('on'))return;
+
+  $('ov').classList.remove('on');document.body.classList.remove('sheet-open');
+  const old=sheetOpener;sheetOpener=null;
+  (old?.isConnected&&old!==document.body?old:document.querySelector('.tabs .on'))?.focus({preventScroll:true});
+}
+document.addEventListener('keydown',e=>{
+  if(e.key!=='Tab'||!$('ov').classList.contains('on'))return;
+  const panel=$('sheet'),items=[...panel.querySelectorAll('button,input,select,textarea,summary,a[href],[tabindex]')]
+    .filter(x=>!x.disabled&&x.tabIndex>=0&&x.getClientRects().length&&getComputedStyle(x).visibility!=='hidden'&&
+      (!x.closest('details:not([open])')||x===x.closest('details:not([open])').querySelector('summary')));
+  const at=items.indexOf(document.activeElement);
+  if(at<0||(e.shiftKey?at===0:at===items.length-1)){
+    e.preventDefault();(items[e.shiftKey?items.length-1:0]||panel).focus();
+  }
+});
 function fmtIn(el) { const v = toLn(el.value); el.value = v ? nf(v) : ''; }
 function money(id, v, ph, extra) { return `<input id="${id}" inputmode="numeric" autocomplete="off" placeholder="${ph || '۰'}" value="${v ? nf(v) : ''}" oninput="fmtIn(this);${extra || ''}">`; }
 function decIn(id, v, extra) { return `<input id="${id}" inputmode="decimal" autocomplete="off" placeholder="۰" value="${v ? toFa(v) : ''}"${extra ? ` oninput="${extra}"` : ''}>`; }
@@ -108,23 +136,25 @@ function vHome() {
   const open = ST.deals.filter(d => !isDone(d)).sort((a, b) => cmpD(b.date, a.date));
   const totV = multi() ? curs().reduce((s, k) => { const x = getV(k); return s + (x.mkt ? x.value : x.cost); }, 0) : 0;
   const showLocSplit = ls.length > 1 && ls.slice(1).some(l => Math.abs(v.L[l.id] || 0) > 0.001);
-  return `${curSeg()}<section class="hero">
+  return `${curSeg()}<div class="daily-grid"><div><section class="hero">
     <p class="hero-l">موجودی ${CUR[c].n}</p>
     <p class="hero-n">${mask(fx(v.amt, c))}</p>
     ${showLocSplit ? `<p class="hero-s">${ls.map(l => `${esc(l.name)}: <b>${mask(fx(v.L[l.id] || 0, c))}</b>`).join(' · ')}</p>` : ''}
     <p class="hero-s">ارزش روز: <b>${v.mkt ? mask(nf(v.value) + ' تومان') : '— (نرخ ثبت نشده)'}</b>${r ? ` · با نرخ ${nf(r.rate)} (${rateAge(r)})` : ''}</p>
     ${multi() ? `<p class="hero-s">ارزش کل همهٔ ارزها: <b>${mask(nf(totV) + ' تومان')}</b></p>` : ''}
-    <div class="hkpis"><div><small>میانگین بهای هر ${CUR[c].n}</small><b>${mask(nf(v.avg))}</b></div><div><small>نرخ روز</small><b>${r ? nf(r.rate) : '—'}</b></div><div><small>سود/زیان ارزش</small><b class="${v.unreal < 0 ? 'is-late' : ''}">${v.unreal == null ? '—' : mask((v.unreal < 0 ? '−' : '+') + nf(Math.abs(v.unreal)))}</b></div></div>
+    <div class="hkpis"><div><small>میانگین بهای هر ${CUR[c].n}</small><b>${mask(nf(v.avg))}</b></div><div><small>نرخ روز</small><b>${r ? nf(r.rate) : '—'}</b></div><div><small>سود/زیان ارزش (تومان)</small><b class="${v.unreal < 0 ? 'is-late' : ''}">${v.unreal == null ? '—' : mask((v.unreal < 0 ? '−' : '+') + nf(Math.abs(v.unreal)))}</b></div></div>
   </section>
   ${!bridgeFunded() && bridgeAdvance() ? '<p class="note">در انتظار اولین تحویل ارز · پیش‌پرداخت در محاسبهٔ تسویه منظور شده است.</p>' : ''}
+  <div class="acts"><button class="btn" onclick="openSpend()">💳 خرج ارزی</button><button class="btn" onclick="openMove()">⇄ جابه‌جایی</button></div>
+  ${multi() ? `<button class="btn" onclick="openSwap()">🔄 تبدیل ارز (یورو ↔ دلار)</button>` : ''}
   ${rateCard(c)}
   ${marketWatchCard()}
+  </div><div>
   ${ST.bridge.length ? `<h3 class="sec">پرداخت‌های ارسالی از «سرمایه»</h3><div class="list">${ST.bridge.map(b => `<button class="row tap" onclick="openSfBridge('${b.id}')"><span class="ri r-up">${svg(b.kind === 'pay' ? 'out' : 'in')}</span><div class="rb"><b>${b.kind === 'pay' ? 'پرداخت' : 'دریافت'} ${mask(nf(b.a) + ' تومان')}</b><small>${esc(b.bank || '')}${b.acc ? ' · ' + esc(b.acc) : ''} · ${fmtD(b.date)} — ${(m => m ? `<b style="color:var(--ok)">✓ ظاهراً در معاملهٔ «${esc(m.d.party || 'بدون نام')}» ثبت شده</b>` : 'لمس کنید تا به معامله وصل شود')(bridgeMatch(b))}</small></div></button>`).join('')}</div>` : ''}
   <h3 class="sec">کارهای من</h3><div class="list">${rows.length ? rows.join('') : `<div class="row"><span class="ri r-ok">${svg('ok')}</span><div class="rb"><b>کاری باقی نمانده است</b></div></div>`}</div>
   <h3 class="sec">معاملات باز</h3>${open.length ? `<div class="list">${open.map(d => dealRow(d, getV(d.cur))).join('')}</div>` : '<p class="dim">معاملهٔ بازی ندارید.</p>'}
   <button class="btn pri" onclick="openDeal()">➕ معاملهٔ جدید</button>
-  <div class="acts"><button class="btn" onclick="openSpend()">💳 خرج ارزی</button><button class="btn" onclick="openMove()">⇄ جابه‌جایی</button></div>
-  ${multi() ? `<button class="btn" onclick="openSwap()">🔄 تبدیل ارز (یورو ↔ دلار)</button>` : ''}`;
+  </div></div>`;
 }
 function row(ic, title, sub, act, btn) {
   return `<div class="row"><span class="ri ${ic === 'late' ? 'r-late' : ic === 'ok' ? 'r-ok' : 'r-up'}">${svg(ic === 'late' ? 'late' : 'up')}</span><div class="rb"><b>${title}</b><small>${sub}</small></div><div class="ra"><button class="mini ok" onclick="${act}">${btn}</button></div></div>`;
@@ -135,7 +165,7 @@ function dealRow(d, v) {
   const warn = d.kind === 'sell' && d.done && v && v.sellNoStock && v.sellNoStock[d.id];
   const firstLoc = getLocs()[0].id;
   const chips = `<span class="chip ${d.done ? 'ok' : 'bad'}">${d.kind === 'buy' ? 'ارز رسید' : 'ارز تحویل'} ${d.done ? '✓' : '✗'}</span><span class="chip ${settled ? 'ok' : 'bad'}">${tLabel}</span>${d.fee > 0 ? `<span class="chip warn">کارمزد ${mask(nf(d.fee))}</span>` : ''}${warn ? '<span class="chip bad">⚠️ بدون موجودی قبلی</span>' : ''}`;
-  return `<button class="row tap" onclick="openDealView('${d.id}')"><span class="ri ${d.kind === 'buy' ? 'r-ok' : 'r-up'}">${svg(d.kind === 'buy' ? 'in' : 'out')}</span><div class="rb"><b>${kindL(d)} ${mask(fx(d.amt, d.cur))} · ${esc(d.party || 'بدون نام')}</b><small>${fmtD(d.date)} · نرخ ${nf(d.rate)} · ${mask(nf(tom(d)) + ' تومان')}${d.loc !== firstLoc ? ' · ' + esc(locName(d.loc)) : ''}</small><div class="chips">${chips}</div></div></button>`;
+  return `<button class="row tap" data-row-id="${esc(d.id)}" onclick="openDealView('${d.id}')"><span class="ri ${d.kind === 'buy' ? 'r-ok' : 'r-up'}">${svg(d.kind === 'buy' ? 'in' : 'out')}</span><div class="rb"><b>${kindL(d)} ${mask(fx(d.amt, d.cur))} · ${esc(d.party || 'بدون نام')}</b><small>${fmtD(d.date)} · نرخ ${nf(d.rate)} · ${mask(nf(tom(d)) + ' تومان')}${d.loc !== firstLoc ? ' · ' + esc(locName(d.loc)) : ''}</small><div class="chips">${chips}</div></div></button>`;
 }
 
 // ---------------- Deals (Search & Filter) ----------------
@@ -190,17 +220,19 @@ function openDeal(id, bid) {
   <div style="margin-top:8px">${segPick('d_loc', locOpts(), l, 'dSync()')}</div>
   <p class="dim" id="k_hint" style="margin:8px 2px 10px">${dealHint(k, l)}</p>
   ${bb ? `<p class="note">پس از ذخیره، ${bb.kind === 'pay' ? 'پرداخت' : 'دریافت'} ${nf(bb.a)} تومان (${fmtD(bb.date)}) از «سرمایه» خودکار به این معامله وصل و از فهرست برداشته می‌شود؛ لازم نیست آن را دستی وارد کنید.</p>` : ''}
-  ${field('تاریخ', dateIn('d_date', d ? d.date : bb ? bb.date : today()))}
-  ${field('نام طرف', `<input id="d_party" value="${esc(d ? d.party : '')}" autocomplete="off">`)}
-  <label class="f"><span id="d_amt_l">مقدار ${CUR[c].n}</span>${decIn('d_amt', d ? d.amt : 0, 'dCalc()')}</label>
+  <label class="f"><span id="d_amt_l">مقدار ${CUR[c].n}</span>${decIn('d_amt', d ? d.amt : 0, 'dCalc()').replace('<input','<input data-start')}</label>
   <label class="f"><span id="d_rate_l">نرخ شما (تومان برای هر ${CUR[c].n})</span>${money('d_rate', d ? d.rate : 0, '', 'dCalc()')}<small id="d_rate_h">${r ? `نرخ روز: ${nf(r.rate)} (${fmtD(r.date)})` : 'نرخ روز ثبت نشده'}</small></label>
+  ${field('تاریخ', dateIn('d_date', d ? d.date : bb ? bb.date : today()))}
+  <details id="deal-extra" class="optional" ${d && (d.party || d.fee || d.note) ? 'open' : ''}>
+  <summary>کارمزد، طرف معامله، نرخ بازار و یادداشت</summary>
+  ${field('نام طرف', `<input id="d_party" value="${esc(d ? d.party : '')}" autocomplete="off">`)}
   ${field('کارمزد انتقال / صرافی (تومان، اختیاری)', money('d_fee', d ? d.fee : 0, '', 'dCalc()'), 'در خرید به بهای تمام‌شده اضافه و در فروش از سود کم می‌شود')}
   <label><input type="checkbox" id="d_incl" onchange="dCalc()" ${d?.feeInSettlement===true?'checked':''}> کارمزد در مبلغ تسویه با طرف معامله است</label>
   <p class="dim">برای کارمزد جداگانه خالی بگذارید. با انتخاب، کارمزد به پرداخت خرید اضافه و از دریافتی فروش کم می‌شود.</p>
   ${field('نرخ بازار در همان روز (اختیاری)', money('d_mkt', d ? d.mkt : (r ? r.rate : 0)))}
-  <p class="note" id="d_total"></p>
   ${field('یادداشت', `<input id="d_note" value="${esc(d ? d.note : '')}">`)}
-  <button class="btn pri" onclick="saveDeal('${id || ''}')">ذخیره</button>
+  </details><div class="confirm-bar"><div class="impact" id="d_total" role="status"></div>
+  <button id="deal-submit" class="btn pri" onclick="saveDeal('${id || ''}')">ذخیره</button></div>
   ${d ? `<button class="btn danger" onclick="delDeal('${id}')">حذف معامله</button>` : ''}`);
   window._bid = bb ? bb.id : '';
   dCalc();
@@ -222,7 +254,10 @@ function dCalc() {
   const t = Math.round(toDec(val('d_amt')) * toLn(val('d_rate')));
   const fee = toLn(val('d_fee'));
   const settle = t + ($('d_incl').checked ? fee * (segVal('d_kind','buy')==='buy'?1:-1) : 0);
-  $('d_total').textContent = t ? `تسویه ${nf(settle)} تومان · ` + `مبلغ تومانی: ${nf(t)} تومان` + (fee ? ` · کارمزد: ${nf(fee)} تومان` : '') : '';
+  const buy=segVal('d_kind','buy')==='buy';
+  $('deal-submit').textContent=buy?'ذخیرهٔ خرید':'ذخیرهٔ فروش';
+  const detail=fee?` · کارمزد ${nf(fee)} تومان ${$('d_incl').checked?'در تسویه':'جداگانه'}`:'';
+  $('d_total').textContent=t ? `${buy?'پرداخت':'دریافت'} ${nf(settle)} تومان${detail}` : '';
 }
 async function saveDeal(id) {
   const date = readDate('d_date'); if (!date) return errIn('d_date', 'تاریخ نامعتبر است');
@@ -231,7 +266,10 @@ async function saveDeal(id) {
   if (!(rate > 0)) return errIn('d_rate', 'نرخ را وارد کنید');
   const cur = segVal('d_cur', 'EUR'), loc = segVal('d_loc', defLoc(cur));
   const x = { kind: segVal('d_kind', 'buy'), cur, loc, date, party: val('d_party'), amt, rate, fee, feeInSettlement:$('d_incl').checked, mkt: toLn(val('d_mkt')), note: val('d_note') };
-  if (x.kind==='sell' && x.feeInSettlement && fee>=Math.round(amt*rate)) return errIn('d_fee','کارمزد باید کمتر از مبلغ فروش باشد');
+  if (x.kind==='sell' && x.feeInSettlement && fee>=Math.round(amt*rate)) {
+    $('deal-extra').open=true;
+    return errIn('d_fee','کارمزد باید کمتر از مبلغ فروش باشد');
+  }
   if (id) {
     await commit(() => {
       const d = byId(ST.deals, id);
@@ -279,10 +317,32 @@ function openDealView(id) {
     <div style="margin-top:8px">${field('تاریخ تحویل / تأیید ارز', dateIn('dn_date', today()))}</div>`}
   <h3 class="sec">۲) تومان ${buy ? '(شما پرداخت می‌کنید)' : '(طرف واریز می‌کند)'} — ${tHead}</h3>
   ${d.pays.length ? `<div class="list">${d.pays.map(p => `<div class="row"><span class="ri r-ok">${svg('ok')}</span><div class="rb"><b>${nf(p.amount)} تومان</b><small>${fmtD(p.date)}${p.ref ? ' · ' + esc(p.ref) : ''}</small></div><div class="ra"><button class="mini" onclick="delPay('${id}','${p.id}')">حذف</button></div></div>`).join('')}</div>` : ''}
-  ${rem > 1 ? `<div class="g2">${field('مبلغ', money('p_amt', rem))}${field(buy ? 'به کارت / حساب' : 'از / به حساب', `<input id="p_ref" placeholder="${buy ? 'مثلاً کارت ۶۰۳۷…' : 'مثلاً تجارت'}">`)}</div>
-    ${field('تاریخ', dateIn('p_date', today()))}<button class="btn pri" onclick="savePay('${id}')">ثبت ${buy ? 'پرداخت' : 'دریافت'}</button>` : ''}
+  ${rem > 1 ? `<div class="g2">${field('مبلغ', money('p_amt', rem, '', "updatePaymentLabel()"))}${field(buy ? 'به کارت / حساب' : 'از / به حساب', `<input id="p_ref" placeholder="${buy ? 'مثلاً کارت ۶۰۳۷…' : 'مثلاً تجارت'}">`)}</div>
+    ${field('تاریخ', dateIn('p_date', today()))}<div class="confirm-bar"><button class="btn pri" id="payment-action" data-title="ثبت ${buy ? 'پرداخت' : 'دریافت'}" onclick="savePay('${id}')">ثبت ${buy ? 'پرداخت' : 'دریافت'} · ${nf(rem)} تومان</button></div>` : ''}
   ${d.note ? `<p class="note">${esc(d.note)}</p>` : ''}
   <div class="acts"><button class="btn" onclick="openDeal('${id}')">ویرایش</button><button class="btn" onclick="shareDeal('${id}')">اشتراک‌گذاری</button></div>`);
+  if(TAB==='deals')showRelatedRows(id);
+}
+function showRelatedRows(id){
+  if(!window.matchMedia?.('(min-width:1024px)').matches)return;
+  const panel=$('sheet'),list=document.createElement('nav'),detail=document.createElement('div');
+  list.className='related-rows';list.setAttribute('aria-label','معاملات');
+  let selected;
+  for(const row of document.querySelectorAll('#view [data-row-id]')){
+    const button=row.cloneNode(true);
+    if(row.dataset.rowId===String(id)){selected=button;button.setAttribute('aria-current','true');}
+    list.append(button);
+  }
+  if(!selected)return;
+  detail.className='selected-row';
+  detail.append(...panel.childNodes);
+  panel.classList.add('split-panel');
+  panel.append(detail,list);
+  list.scrollTop=selected.offsetTop-list.clientHeight/3;
+}
+function updatePaymentLabel(){
+  const btn=$('payment-action'),amount=toLn(val('p_amt'));
+  btn.textContent=btn.dataset.title+(amount>0?' · '+nf(amount)+' تومان':'');
 }
 async function doneToggle(id, on) {
   let dt = null;
@@ -487,11 +547,11 @@ function openSpend(id) {
   openSheet(`${sheetHead(s ? 'ویرایش خرج ارزی' : 'خرج ارزی', 'ارزی که مستقیم خرج کرده‌اید؛ در «سرمایه» هزینه ثبت می‌شود')}
   ${multi() ? segPick('s_cur', curOpts(), c, 'spCalc()') : ''}
   <div style="margin-top:8px">${segPick('s_loc', locOpts(), loc, 'spCalc()')}</div>
-  ${field('مبلغ', decIn('s_amt', s ? s.amt : 0, 'spCalc()'))}<p class="note" id="s_info"></p>
+  ${field('مبلغ', decIn('s_amt', s ? s.amt : 0, 'spCalc()').replace('<input','<input data-start'))}<p class="note" id="s_info"></p>
   ${field('دسته', `<select id="s_cat">${SPEND_CATS.map(k => `<option${(s ? s.cat : 'سفر') === k ? ' selected' : ''}>${k}</option>`).join('')}</select>`)}
   ${field('توضیح', `<input id="s_note" value="${esc(s ? s.note : '')}" autocomplete="off">`)}
   ${field('تاریخ', dateIn('s_d', s ? s.date : today()))}
-  <button class="btn pri" onclick="saveSpend('${id || ''}')">ذخیره</button>
+  <div class="confirm-bar"><button class="btn pri" onclick="saveSpend('${id || ''}')">ذخیرهٔ خرج ارزی</button></div>
   ${s ? `<button class="btn danger" onclick="delSpend('${id}')">حذف</button>` : ''}`);
   window._spId = id || '';
   ['s_d_d', 's_d_m', 's_d_y'].forEach(k => { const e = $(k); if (e) { e.addEventListener('input', spCalc); e.addEventListener('change', spCalc); } });
@@ -703,25 +763,26 @@ function vReport() {
   const c = CV(), t = today(), months = [];
   for (let k = 0; k < 6; k++) { let m = t.m - k, y = t.y; while (m < 0) { m += 12; y--; } months.push({ y, m }); }
   const v = vault(c);
-  const cell = (a, tm) => a ? mask(fx(a, c)) + '<small>' + mask(nf(tm)) + '</small>' : '—';
+  const cell = (a, tm) => a ? mask(fx(a, c)) + '<small>' + mask(nf(tm)+' تومان') + '</small>' : '—';
   const mktSum = marketDiffSummary(c);
   const cats = spendByCategory(c, v);
   const fmtSigned = n => n === 0 ? '۰' : mask((n < 0 ? '−' : '+') + nf(Math.abs(n)));
-  return `${curSeg()}<div class="kpis" style="margin-top:16px"><div><small>سود فروش‌ها (تحقق‌یافته)</small><b>${mask(nf(v.realized))}</b></div><div><small>سود/زیان ارزش</small><b class="${v.unreal < 0 ? 'is-late' : ''}">${v.unreal == null ? '—' : mask((v.unreal < 0 ? '−' : '+') + nf(Math.abs(v.unreal)))}</b></div></div>
-  <h3 class="sec">شش ماه اخیر — ${CUR[c].n}</h3><div class="tbl"><table><thead><tr><th>ماه</th><th>خرید</th><th>فروش</th><th>سود فروش</th><th>خرج</th></tr></thead><tbody>
+  return `${curSeg()}<div class="daily-grid"><div><div class="kpis" style="margin-top:16px"><div><small>سود فروش‌ها (تومان)</small><b>${mask(nf(v.realized))}</b></div><div><small>سود/زیان ارزش (تومان)</small><b class="${v.unreal < 0 ? 'is-late' : ''}">${v.unreal == null ? '—' : mask((v.unreal < 0 ? '−' : '+') + nf(Math.abs(v.unreal)))}</b></div></div>
+  <h3 class="sec">شش ماه اخیر — ${CUR[c].n}</h3><div class="tbl report-rows"><table><thead><tr><th>ماه</th><th>خرید</th><th>فروش</th><th>سود فروش</th><th>خرج</th></tr></thead><tbody>
   ${months.map(x => {
     const s = monthSummary(x.y, x.m, c, v);
     const rz = s.realized ? `<b class="${s.realized < 0 ? 'is-late' : ''}">${fmtSigned(s.realized)}</b>` : '—';
-    return `<tr><td>${MFA[x.m]} ${toFa(x.y)}</td><td>${cell(s.buyA, s.buyT)}</td><td>${cell(s.sellA, s.sellT)}</td><td>${rz}</td><td>${cell(s.spA, s.spT)}</td></tr>`;
+    return `<tr><td>${MFA[x.m]} ${toFa(x.y)}</td><td data-title="خرید">${cell(s.buyA, s.buyT)}</td><td data-title="فروش">${cell(s.sellA, s.sellT)}</td><td data-title="سود فروش">${rz}${s.realized?' تومان':''}</td><td data-title="خرج">${cell(s.spA, s.spT)}</td></tr>`;
   }).join('')}
   </tbody></table></div>
+  </div><div>
   ${mktSum.count > 0 ? `<h3 class="sec">عملکرد نسبت به نرخ بازار (${toFa(mktSum.count)} معامله)</h3><div class="kpis">
     <div><small>صرفه‌جویی در خرید (${toFa(mktSum.buyCount)})</small><b class="${mktSum.buyDiff < 0 ? 'is-late' : ''}">${fmtSigned(mktSum.buyDiff)}</b></div>
     <div><small>برتری در فروش (${toFa(mktSum.sellCount)})</small><b class="${mktSum.sellDiff < 0 ? 'is-late' : ''}">${fmtSigned(mktSum.sellDiff)}</b></div>
   </div><p class="note">جمع کل اختلاف با نرخ بازار: <b class="${mktSum.netDiff < 0 ? 'is-late' : ''}">${fmtSigned(mktSum.netDiff)} تومان</b></p>` : ''}
   ${cats.length ? `<h3 class="sec">خرج‌های ارزی به تفکیک دسته</h3><div class="list">${cats.map(k => `<div class="row"><div class="rb"><div style="display:flex;justify-content:space-between;gap:8px"><b>${esc(k.cat)} (${toFa(k.pct)}٪)</b><span>${mask(fx(k.amt, c))} · ${mask(nf(k.toman))} تومان</span></div><div class="bar-wrap"><div class="bar-fill" style="width:${Math.max(4, k.pct)}%"></div></div></div></div>`).join('')}</div>` : ''}
   <button class="btn" style="margin-top:16px" onclick="exportCSV()">📥 خروجی اکسل (CSV)</button>
-  <p class="dim" style="margin-top:8px">تغییر ارزش ارز تا فروش «تحقق‌نیافته» است و جزو سود حساب نمی‌شود. مبلغ تومانی خرج‌ها به میانگین بهای خرید است.</p>`;
+  <p class="dim" style="margin-top:8px">تغییر ارزش ارز تا فروش «تحقق‌نیافته» است و جزو سود حساب نمی‌شود. مبلغ تومانی خرج‌ها به میانگین بهای خرید است.</p></div></div>`;
 }
 async function exportCSV() {
   const t = today();
