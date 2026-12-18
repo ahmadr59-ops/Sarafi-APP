@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<title>Sarafi-APP v3.2 Ledger Tests</title>
+<title>Sarafi-APP v3.3 Ledger Tests</title>
 <style>
   body { font-family: system-ui, sans-serif; max-width: 760px; margin: 24px auto; padding: 0 16px; background: #f6f7f9; color: #16202e; }
   h1 { font-size: 20px; margin-bottom: 8px; }
@@ -315,6 +315,33 @@ test('stale, indirect and legacy quotes cannot override manual FX',()=>{
   q.stale=false;q.proxy=true;eq(applyAutoRates(f).applied.length,0);
   q.proxy=false;addRate(70000,today(),'EUR');eq(applyAutoRates(f,{force:true}).applied.length,0);
   eq(freshMarketItem({...f,v:1},q),false);
+});
+test('first advance and deliberate last removal only',()=>{
+  ST.started=true;eq(bridgeReady(),false);
+  const date=today(),d=addDeal({kind:'buy',amt:100,cur:'EUR',rate:100000,date});
+  eq(bridgeReady(),false);
+  addPay(d.id,{amount:5000000,date});eq(bridgeReady(),true);eq(bridgeTarget(),5000000);
+  editBridgePosition(()=>{ST.deals=[]});eq(bridgeReady(),true);eq(bridgeTarget(),0);
+  ST=normalize(JSON.parse(JSON.stringify(ST)));eq(bridgeReady(),true);
+  ST.started=false;eq(bridgeReady(),false);
+});
+test('direction and receipt classes',()=>{
+  eq(bridgeDirection({kind:'pay'},{kind:'sell'}),false);
+  eq(bridgeDirection({kind:'recv'},{kind:'buy'}),false);
+  eq(bridgeDirection({kind:'recv'},{kind:'sell'}),true);
+  eq(bridgeDirection({kind:'pay'},{kind:'buy'}),true);
+  ST.bridgeDone={a:1,b:'ignored'};ST.bridge=[{id:'c'}];
+  eq(JSON.stringify(settlementReceipt()),JSON.stringify({settled:['a'],ignored:['b'],waiting:['c']}));
+});
+test('same-day duplicate suggestions follow direction and preserve multiple candidates',()=>{
+  const date=today();
+  for(const kind of ['sell','buy','buy']){
+    const d=addDeal({kind,amt:20,cur:'EUR',rate:100000,date});
+    addPay(d.id,{amount:1000000,date});
+  }
+  eq(matchingPayments({kind:'pay',a:1000000,date}).length,2);
+  eq(matchingPayments({kind:'recv',a:1000000,date}).length,1);
+  eq(matchingPayments({kind:'pay',a:1000000,date},ST.deals.find(d=>d.kind==='sell').id).length,0);
 });
 const failed = results.filter(r => !r.ok);
 const sumEl = document.getElementById('test-summary');

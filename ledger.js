@@ -11,7 +11,7 @@
 //   • Revaluation is never income.
 // All internal months are 0-based.
 // ============================================================
-const APP_VERSION = 'v3.2';
+const APP_VERSION = 'v3.3';
 const FA = '۰۱۲۳۴۵۶۷۸۹';
 const MFA = ['فروردین', 'اردیبهشت', 'خرداد', 'تیر', 'مرداد', 'شهریور', 'مهر', 'آبان', 'آذر', 'دی', 'بهمن', 'اسفند'];
 const WD = ['یکشنبه', 'دوشنبه', 'سه‌شنبه', 'چهارشنبه', 'پنجشنبه', 'جمعه', 'شنبه'];
@@ -500,7 +500,36 @@ function bridgeParts() {
   return p;
 }
 const bridgeTarget = () => bridgeParts().target;
-const bridgeReady = () => !!(ST.started && (ST.openings.some(o => openSum(o) > 0) || ST.deals.some(d => d.done) || ST.swaps.length));
+// A new or uninitialised vault must never publish a zero over a live ledger.
+const bridgeFunded = () => ST.openings.some(o => openSum(o) > 0) || ST.deals.some(d => d.done) || !!ST.swaps.length;
+const bridgeAdvance = () => ST.deals.some(d => !d.done && paidT(d) > 0);
+const bridgeReady = () => !!(ST.started && (bridgeFunded() || bridgeAdvance() || ST.bridgeCleared === true));
+function editBridgePosition(change) {
+  const active = bridgeFunded() || bridgeAdvance();
+  change();
+  if (bridgeFunded() || bridgeAdvance()) delete ST.bridgeCleared;
+  else if (active) ST.bridgeCleared = true;
+}
+function bridgeDirection(b,d) {
+  return !!d && ((b.kind === 'pay' && d.kind === 'buy') || (b.kind === 'recv' && d.kind === 'sell'));
+}
+function matchingPayments(b,dealId) {
+  const matches = [], day = dayNum(b.date);
+  for (const d of ST.deals) {
+    if (!bridgeDirection(b,d) || (dealId && d.id !== dealId)) continue;
+    for (const p of d.pays || []) {
+      if (Math.abs(p.amount-b.a)<=1 && Math.abs(dayNum(p.date)-day)<=2) matches.push({d,p});
+    }
+  }
+  return matches;
+}
+function settlementReceipt() {
+  const settled = [], ignored = [];
+  for (const [id,state] of Object.entries(ST.bridgeDone)) {
+    if (state) (state === 'ignored' ? ignored : settled).push(id);
+  }
+  return { settled, ignored, waiting: ST.bridge.map(b => b.id) };
+}
 
 // ---------------- Reports & Export ----------------
 function monthSummary(y, m, c, vOpt) {

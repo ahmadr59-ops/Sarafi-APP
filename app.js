@@ -116,6 +116,7 @@ function vHome() {
     ${multi() ? `<p class="hero-s">ارزش کل همهٔ ارزها: <b>${mask(nf(totV) + ' تومان')}</b></p>` : ''}
     <div class="hkpis"><div><small>میانگین بهای هر ${CUR[c].n}</small><b>${mask(nf(v.avg))}</b></div><div><small>نرخ روز</small><b>${r ? nf(r.rate) : '—'}</b></div><div><small>سود/زیان ارزش</small><b class="${v.unreal < 0 ? 'is-late' : ''}">${v.unreal == null ? '—' : mask((v.unreal < 0 ? '−' : '+') + nf(Math.abs(v.unreal)))}</b></div></div>
   </section>
+  ${!bridgeFunded() && bridgeAdvance() ? '<p class="note">در انتظار اولین تحویل ارز · پیش‌پرداخت در محاسبهٔ تسویه منظور شده است.</p>' : ''}
   ${rateCard(c)}
   ${marketWatchCard()}
   ${ST.bridge.length ? `<h3 class="sec">پرداخت‌های ارسالی از «سرمایه»</h3><div class="list">${ST.bridge.map(b => `<button class="row tap" onclick="openSfBridge('${b.id}')"><span class="ri r-up">${svg(b.kind === 'pay' ? 'out' : 'in')}</span><div class="rb"><b>${b.kind === 'pay' ? 'پرداخت' : 'دریافت'} ${mask(nf(b.a) + ' تومان')}</b><small>${esc(b.bank || '')}${b.acc ? ' · ' + esc(b.acc) : ''} · ${fmtD(b.date)} — ${(m => m ? `<b style="color:var(--ok)">✓ ظاهراً در معاملهٔ «${esc(m.d.party || 'بدون نام')}» ثبت شده</b>` : 'لمس کنید تا به معامله وصل شود')(bridgeMatch(b))}</small></div></button>`).join('')}</div>` : ''}
@@ -240,6 +241,7 @@ async function saveDeal(id) {
     openDealView(id);
   } else {
     let nd; const bid = window._bid || ''; const b = bid ? ST.bridge.find(z => z.id === bid) : null;
+    if (bid && (!b || !bridgeDirection(b,x))) return ntf('جهت معامله با انتقال سرمایه سازگار نیست');
     const ok = await commit(() => {
       nd = addDeal(x);
       ST.settings.loc[x.cur] = x.loc;
@@ -254,7 +256,7 @@ async function saveDeal(id) {
     if (nd) openDealView(nd.id);
   }
 }
-async function delDeal(id) { if (!confirm('این معامله حذف شود؟')) return; await commit(() => { ST.deals = ST.deals.filter(d => d.id !== id); }, 'معامله حذف شد'); }
+async function delDeal(id) { if (!confirm('این معامله حذف شود؟')) return; await commit(() => { editBridgePosition(() => { ST.deals = ST.deals.filter(d => d.id !== id); }); }, 'معامله حذف شد'); }
 
 function openDealView(id) {
   const d = byId(ST.deals, id); if (!d) return;
@@ -288,7 +290,7 @@ async function doneToggle(id, on) {
     if ($('dn_date_d')) { dt = readDate('dn_date'); if (!dt) return errIn('dn_date', 'تاریخ تأیید نامعتبر است'); }
     else dt = today();
   }
-  await commit(() => setDone(id, on, dt), on ? 'تأیید ارز ثبت شد' : 'تأیید ارز لغو شد');
+  await commit(() => editBridgePosition(() => setDone(id, on, dt)), on ? 'تأیید ارز ثبت شد' : 'تأیید ارز لغو شد');
   openDealView(id);
 }
 async function saveDoneDate(id) {
@@ -305,7 +307,7 @@ async function savePay(id) {
 }
 async function delPay(id, pid) {
   if (!confirm('این ردیف حذف شود؟')) return;
-  await commit(() => { const d = byId(ST.deals, id); d.pays = d.pays.filter(p => p.id !== pid); }, 'ردیف حذف شد');
+  await commit(() => { const d = byId(ST.deals, id); editBridgePosition(() => { d.pays = d.pays.filter(p => p.id !== pid); }); }, 'ردیف حذف شد');
   openDealView(id);
 }
 async function shareDeal(id) {
@@ -316,13 +318,7 @@ async function shareDeal(id) {
 
 // ---------------- Bridge («سرمایه») ----------------
 function bridgeMatch(b, dealId) {
-  const n = dayNum(b.date);
-  for (const d of ST.deals) {
-    if (dealId && d.id !== dealId) continue;
-    const p = (d.pays || []).find(p => Math.abs(p.amount - b.a) <= 1 && Math.abs(dayNum(p.date) - n) <= 2);
-    if (p) return { d, p };
-  }
-  return null;
+  return matchingPayments(b,dealId)[0] || null;
 }
 function openSfBridge(id) {
   const b = ST.bridge.find(x => x.id === id); if (!b) return;
@@ -331,13 +327,15 @@ function openSfBridge(id) {
   openSheet(`${sheetHead((b.kind === 'pay' ? 'پرداخت ' : 'دریافت ') + nf(b.a) + ' تومان', esc(b.bank || '') + ' · ' + fmtD(b.date))}
   <p class="dim">این ${b.kind === 'pay' ? 'پرداخت' : 'دریافت'} مربوط به کدام معامله است؟ معاملهٔ هم‌مبلغ بالای فهرست است.</p>
   ${L.length ? `<div class="list">${L.map(d => `<button class="row tap" onclick="sfAssign('${id}','${d.id}')"><div class="rb"><b>${esc(d.party || 'بدون نام')} · ${fx(d.amt, d.cur)}</b><small>${fmtD(d.date)} · مانده ${nf(remT(d))} تومان${remT(d) === b.a ? ' · ✓ هم‌مبلغ' : ''}</small></div></button>`).join('')}</div>` : '<p class="note">معاملهٔ بازی با این نوع نیست. «معاملهٔ جدید» بزنید.</p>'}
-  ${(m => m ? `<p class="note">✓ پرداختی با همین مبلغ (${fmtD(m.p.date)}) در معاملهٔ «${esc(m.d.party || 'بدون نام')} · ${fx(m.d.amt, m.d.cur)}» ثبت شده است. اگر همان است، فقط این مورد را ببندید تا دوباره ثبت نشود.</p><button class="btn pri" onclick="sfDone('${id}')">ثبت شده است، ببند</button>` : '')(bridgeMatch(b))}
+  ${matchingPayments(b).map(({d,p}) => `<p class="note">${b.kind === 'pay' ? 'پرداخت' : 'دریافت'} مشابه · ${fmtD(p.date)} · ${esc(d.party || 'بدون نام')} · ${fx(d.amt,d.cur)}</p>
+  <button class="btn" onclick="sfDone('${id}','${d.id}','${p.id}')">همین مورد قبلاً ثبت شده، ببند</button>`).join('')}
   <div class="acts"><button class="btn" onclick="closeSheet();openDeal('','${id}')">معاملهٔ جدید (همین پرداخت به آن وصل می‌شود)</button><button class="btn" onclick="sfIgnore('${id}')">نادیده</button></div>`);
 }
 async function sfAssign(id, dealId) {
   const b = ST.bridge.find(x => x.id === id); if (!b) return;
+  if (!bridgeDirection(b, ST.deals.find(d => d.id === dealId))) return ntf('جهت انتقال با معامله سازگار نیست');
   const m = bridgeMatch(b, dealId);
-  if (m && !confirm(`⚠️ در این معامله پرداختی با همین مبلغ (${nf(m.p.amount)} تومان، ${fmtD(m.p.date)}) ثبت شده است.\nدوباره ثبت شود؟\n\n(اگر همان پرداخت است، «لغو» و سپس «ثبت شده است، ببند» را بزنید.)`)) return;
+  if (m && !confirm(`⚠️ در این معامله پرداختی با همین مبلغ (${nf(m.p.amount)} تومان، ${fmtD(m.p.date)}) ثبت شده است.\nدوباره ثبت شود؟\n\n(اگر همان پرداخت است، «لغو» و سپس «همین مورد قبلاً ثبت شده، ببند» را بزنید.)`)) return;
   const ok = await commit(() => {
     addPay(dealId, { date: b.date, amount: b.a, ref: [b.bank, b.acc].filter(Boolean).join(' · ') });
     ST.bridge = ST.bridge.filter(x => x.id !== id);
@@ -345,12 +343,14 @@ async function sfAssign(id, dealId) {
   }, 'به معامله وصل شد');
   if (ok) sfInboxRemove(id).catch(() => {});
 }
-async function sfDone(id) {
+async function sfDone(id,dealId,paymentId) {
+  const b = ST.bridge.find(x => x.id === id);
+  if (!b || !matchingPayments(b,dealId).some(m=>m.p.id===paymentId)) return;
   const ok = await commit(() => { ST.bridge = ST.bridge.filter(x => x.id !== id); ST.bridgeDone[id] = 1; }, 'بسته شد — پرداخت قبلاً در معامله ثبت شده بود');
   if (ok) sfInboxRemove(id).catch(() => {});
 }
 async function sfIgnore(id) {
-  const ok = await commit(() => { ST.bridge = ST.bridge.filter(x => x.id !== id); ST.bridgeDone[id] = 1; }, 'نادیده گرفته شد');
+  const ok = await commit(() => { ST.bridge = ST.bridge.filter(x => x.id !== id); ST.bridgeDone[id] = 'ignored'; }, 'نادیده گرفته شد');
   if (ok) sfInboxRemove(id).catch(() => {});
 }
 
@@ -440,8 +440,10 @@ async function saveOpening(c) {
   ls.forEach(l => { const v = toDec(val('o_loc_' + l.id)); if (v) { bals[l.id] = v; sum += v; } });
   const cost = toLn(val('o_cost'));
   await commit(() => {
-    ST.openings = ST.openings.filter(x => x.cur !== c);
-    if (sum || cost) ST.openings.push({ cur: c, bals, cost, date: d });
+    editBridgePosition(() => {
+      ST.openings = ST.openings.filter(x => x.cur !== c);
+      if (sum || cost) ST.openings.push({ cur: c, bals, cost, date: d });
+    });
     ST.started = true;
   }, 'موجودی اولیه ثبت شد');
 }
@@ -637,7 +639,7 @@ async function saveSwap(id) {
     else addSwap(x);
   }, 'تبدیل ارز ثبت شد');
 }
-async function delSwap(id) { if (!confirm('این تبدیل ارز حذف شود؟')) return; await commit(() => { ST.swaps = ST.swaps.filter(w => w.id !== id); }, 'تبدیل حذف شد'); }
+async function delSwap(id) { if (!confirm('این تبدیل ارز حذف شود؟')) return; await commit(() => { editBridgePosition(() => { ST.swaps = ST.swaps.filter(w => w.id !== id); }); }, 'تبدیل حذف شد'); }
 
 // ---------------- Vault ----------------
 function vVault() {

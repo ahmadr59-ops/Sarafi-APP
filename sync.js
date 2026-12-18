@@ -428,17 +428,33 @@ function publishStatus() {
     const st = {
       v: 2, target: bridgeTarget(), eur: E.amt, mkt: E.mkt, value, cost, byCur: by,
       spends: ST.spends.map(s => ({ id: s.id, date: s.date, cur: s.cur, amt: s.amt, toman: sc[s.cur][s.id] || 0, cat: s.cat, note: s.note })),
+      // Amount and acknowledgements must describe the same in-memory snapshot.
+      receipts: settlementReceipt(),
+      phase: bridgeFunded() ? 'active' : bridgeAdvance() ? 'advance' : 'cleared',
       ready: true, at: Date.now()
     };
-    for (let i = 0; i < 3; i++) {
-      const { sha } = await ghFileRead('sarafi-status.json');
-      const p = await ghFileWrite('sarafi-status.json', st, 'وضعیت صرافی', sha);
-      if (p.ok) {
-        try { localStorage.setItem('sarafi_pub', JSON.stringify({ at: st.at, target: st.target })); } catch (e) {}
-        if (typeof TAB !== 'undefined' && TAB === 'vault') render();
-        return true;
-      }
-      if (p.status !== 409 && p.status !== 422) return false;
+    const owner=ST, queue=saveQueue;
+    const { sha, data: prev } = await ghFileRead('sarafi-status.json');
+    if (ST!==owner || queue!==saveQueue || !ghOn() || __appLocked) return false;
+    // Never retry a stale snapshot over another writer's newer confirmation.
+    if (sha && (!prev || !Number.isSafeInteger(prev.at))) return false;
+    if (prev?.at) {
+      let last;
+      try { last = JSON.parse(localStorage.getItem('sarafi_pub') || 'null'); } catch {}
+      const ours = last?.at === prev.at;
+      if (!ours && (prev.at >= st.at || prev.phase === 'cleared' ||
+          (st.phase !== 'active' && prev.target !== 0))) return false;
+      const known = new Set([...st.receipts.settled, ...st.receipts.ignored]);
+      if (ours) st.receipts.waiting.forEach(id => known.add(id)); // explicit undo
+      if (prev.receipts && [...prev.receipts.settled, ...prev.receipts.ignored].some(id => !known.has(id))) return false;
+      st.at = Math.max(st.at, prev.at + 1);
+    }
+    st.revision = (Number.isSafeInteger(prev?.revision) ? prev.revision : 0) + 1;
+    const p = await ghFileWrite('sarafi-status.json', st, 'وضعیت صرافی', sha);
+    if (p.ok) {
+      try { localStorage.setItem('sarafi_pub', JSON.stringify({ at: st.at, target: st.target })); } catch (e) {}
+      if (typeof TAB !== 'undefined' && TAB === 'vault') render();
+      return true;
     }
     return false;
   });
