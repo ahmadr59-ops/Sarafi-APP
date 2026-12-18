@@ -1,7 +1,7 @@
 {
   "v": 2,
-  "updatedAt": "2026-12-18T18:41:47+03:30",
-  "updatedMs": 1797606707079,
+  "updatedAt": "2026-12-18T21:45:57+03:30",
+  "updatedMs": 1797617757097,
   "jalali": {
     "y": 1405,
     "m": 8,
@@ -12,45 +12,45 @@
     "USD": {
       "toman": 286500,
       "source": "TGJU",
-      "fetchedMs": 1797606707079,
+      "fetchedMs": 1797617757097,
       "stale": false,
       "proxy": false
     },
     "EUR": {
       "toman": 310420,
       "source": "TGJU",
-      "fetchedMs": 1797606707079,
+      "fetchedMs": 1797617757097,
       "stale": false,
       "proxy": false
     },
     "GOLD18": {
       "toman": 25140800,
       "source": "TGJU",
-      "fetchedMs": 1797606707079,
+      "fetchedMs": 1797617757097,
       "stale": false,
       "proxy": false
     },
     "SEKE": {
       "toman": 253975000,
       "source": "TGJU",
-      "fetchedMs": 1797606707079,
+      "fetchedMs": 1797617757097,
       "stale": false,
       "proxy": false
     },
     "ONS": {
-      "usd": 3632.8,
+      "usd": 3657.09,
       "source": "TGJU",
-      "fetchedMs": 1797606707079,
+      "fetchedMs": 1797617757097,
       "stale": false,
       "proxy": false
     },
     "BTC": {
-      "usd": 44845,
+      "usd": 45772,
       "source": "TGJU",
-      "fetchedMs": 1797606707079,
+      "fetchedMs": 1797617757097,
       "stale": false,
       "proxy": false,
-      "toman": 12848092500
+      "toman": 13113678000
     }
   }
 }
