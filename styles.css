@@ -477,3 +477,34 @@ body.sheet-open{overflow:hidden}
  .related-rows [aria-current],.related-rows button:hover{background:var(--bg);box-shadow:inset -4px 0 var(--brass)}
 }
 @media(min-width:1024px){.selected-row .confirm-bar{bottom:-18px}}
+
+/* Preferences and first use */
+.start-card,.pref-group,.setting-toggle,.pref-row{background:var(--card);border:1px solid var(--line);border-radius:17px}
+.start-card{margin:24px auto 0;max-width:480px;padding:22px;color:var(--t1)}
+.start-top,.pref-row,.setting-toggle,.pref-choice{display:flex;align-items:center;gap:12px}
+.start-top{color:var(--t2);margin-bottom:20px}
+.start-card h2{font-size:20px}
+.start-card p,.setting-toggle small{display:block;color:var(--t2);font-size:13px;font-weight:400;margin:5px 0 15px}
+.pref-group{overflow:hidden;margin:14px 0}
+.pref-group>:is(.pref-row,.setting-toggle,.pref-choice){border:0;border-radius:0}
+.pref-group>*+*{border-top:1px solid var(--line)!important}
+.pref-row,.setting-toggle,.pref-choice{width:100%;padding:13px 14px;min-height:56px;font:inherit;font-size:14px;color:var(--t1);text-align:start;cursor:pointer}
+.pref-choice,.setting-toggle{justify-content:space-between;font-weight:700}
+.pref-choice{background:var(--card);border:none}
+.pref-choice[aria-pressed=true] span{color:var(--ok);font-size:20px}
+.pref-row strong{font-weight:700}
+.pref-row small{margin-inline-start:auto;color:var(--t2);font-size:12.5px;max-width:40%;text-align:end}
+.pref-row svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;color:var(--t2);flex:none}
+.pref-icon{display:grid;place-items:center;border-radius:11px;width:36px;height:36px;background:var(--paper);flex:none}
+.pref-icon svg{width:22px;height:22px;color:var(--t1)}
+.pref-row:active,.pref-choice:active{background:var(--paper)}
+.setting-toggle small{margin:2px 0 0;font-size:12px}
+.setting-toggle input[type=checkbox]{appearance:none;border:0;width:44px;height:26px;padding:3px;background:var(--t3);border-radius:16px;flex:none;margin:0;direction:ltr;cursor:pointer}
+.setting-toggle input:checked{background:var(--ok)}
+.setting-toggle input:disabled{opacity:.55}
+.setting-toggle input:before{content:'';display:block;background:white;width:20px;height:20px;border-radius:50%}
+.setting-toggle input:checked:before{transform:translateX(18px)}
+select.currency-bar{width:100%;margin-top:14px;background:var(--card);border:1px solid var(--line);color:var(--t1);border-radius:12px;padding:10px;font-size:16px}
+.mktbox summary{cursor:pointer;font-size:14px;font-weight:700}
+.mktbox[open] summary{margin-bottom:10px}
+@media(max-width:385px){.pref-row{gap:7px;padding:11px 9px}.pref-row small{max-width:32%}.pref-icon{width:30px;height:30px}}

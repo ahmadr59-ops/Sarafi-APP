@@ -29,7 +29,7 @@ function openSheet(html){
 function closeSheet(){
   if(!$('ov').classList.contains('on'))return;
 
-  if ($('gh-fields')||$('pin_new')) $('sheet').replaceChildren();
+  if ($('gh-fields')||$('fx-panel')||$('pin_new')) $('sheet').replaceChildren();
   $('ov').classList.remove('on');document.body.classList.remove('sheet-open');
   const old=sheetOpener;sheetOpener=null;
   (old?.isConnected&&old!==document.body?old:document.querySelector('.tabs .on'))?.focus({preventScroll:true});
@@ -80,7 +80,7 @@ const ICO = {
 const svg = (k, cls) => `<svg class="${cls || 'ic'}" viewBox="0 0 24 24" aria-hidden="true">${ICO[k]}</svg>`;
 
 // Isolated (FSI...PDI) so currency symbols never get scrambled inside Persian sentences
-const fx = (n, c) => '\u2068' + toFa(r2(n).toLocaleString('en-US').replace(/,/g, '٬')) + ' ' + CUR[c || 'EUR'].s + '\u2069';
+const fx = (n, c) => '\u2068' + toFa(r2(n).toLocaleString('en-US').replace(/,/g, '٬')) + ' ' + CUR[c || CV()].s + '\u2069';
 const mask = s => SHOW ? s : '••••••';
 const kindL = d => d.kind === 'buy' ? 'خرید' : 'فروش';
 const stepTxt = (kind, loc) => kind === 'buy' ? `تحویل در «${locName(loc)}»` : `پرداخت از «${locName(loc)}»`;
@@ -89,9 +89,10 @@ const dealHint = (kind, loc) => kind === 'buy'
   : `ارز از «${locName(loc)}» تحویل می‌شود؛ طرف به شما تومان واریز می‌کند.`;
 
 function curSeg() {
-  if (!multi()) return '';
   const c = CV();
-  return `<div class="seg cur">${['EUR', 'USD'].map(k => `<button class="${k === c ? 'on' : ''}" onclick="setCV('${k}')">${CUR[k].s} ${CUR[k].n}</button>`).join('')}</div>`;
+  if(!multi())return '';
+  if(curs().length>3)return `<select class="currency-bar" aria-label="ارز دفتر" onchange="setCV(this.value)">${currencyOptions(c)}</select>`;
+  return `<div class="seg cur">${curs().map(k => `<button class="${k === c ? 'on' : ''}" onclick="setCV('${k}')">${CUR[k].s} ${CUR[k].n}</button>`).join('')}</div>`;
 }
 async function setCV(c) { if(editing||restoring||writeBlocked)return; ST.settings.cur=c; if(await sv())render(); }
 function segPick(id, opts, cur, on) {
@@ -99,7 +100,13 @@ function segPick(id, opts, cur, on) {
 }
 function segSet(id, k) { const s = $(id); if (!s) return; s.dataset.v = k; s.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.k === k)); }
 const segVal = (id, dflt) => { const s = $(id); return s ? s.dataset.v : dflt; };
-const curOpts = () => ['EUR', 'USD'].map(k => [k, `${CUR[k].s} ${CUR[k].n}`]);
+const curOpts = () => curs().map(k => [k,CUR[k].n]);
+const currencyOptions=(current,codes=curs())=>codes.map(k=>`<option value="${k}"${k===current?' selected':''}>${CUR[k].n} · ${k}</option>`).join('');
+function currencyPicker(id,c,change,all=false){
+  const codes=all?FX_CODES:curs();
+  if(codes.length<2)return `<p class="note" id="${id}" data-v="${c}">ارز · ${CUR[c].n} (${c})</p>`;
+  return field('ارز',`<select id="${id}" data-v="${c}" onchange="this.dataset.v=this.value;${change}">${currencyOptions(c,codes)}</select>`);
+}
 
 function toggleShow() {
   SHOW = !SHOW;
@@ -119,12 +126,20 @@ function render() {
 function go(t) { TAB = t; render(); window.scrollTo(0, 0); }
 
 // ---------------- Home ----------------
+function startCurrency(c){
+  const list=curs();
+  const currencies=list.length===1&&!inBook(ST,list[0])?[c]:[...new Set([...list,c])];
+  return preferences({cur:c,currencies});
+}
 function vHome() {
   if (!ST.started) {
-    return `<section class="empty"><h3>شروع: موجودی صندوق</h3>
-      <p>ارزی که الان دارید (در محل‌های نگهداری خود) و بهای تمام‌شدهٔ کل آن را وارد کنید. بعداً هم قابل اصلاح است.</p>
-      <button class="btn pri" onclick="openOpening('EUR')">ثبت موجودی اولیه</button>
-      <button class="btn" onclick="commit(()=>{ST.started=true},'دفتر آماده شد')">از صفر شروع کن</button></section>`;
+    return `<section class="start-card">
+      <div class="start-top">${svg('spend')}<strong>دفتر ارز</strong></div>
+      <h2>با کدام ارز شروع می‌کنید؟</h2>
+      <p>بعداً می‌توانید ارزهای دیگری هم اضافه کنید.</p>
+      ${field('ارز دفتر',`<select id="first-cur" onchange="startCurrency(this.value)">${currencyOptions(CV(),FX_CODES)}</select>`)}
+      <button class="btn pri" onclick="openOpening(val('first-cur'))">ثبت موجودی اولیه</button>
+      <button class="btn" onclick="commit(()=>{ST.started=true},'دفتر آماده شد')">شروع با موجودی صفر</button></section>`;
   }
   const c = CV(), v = vault(c), e = exposures(), r = lastRate(c), ls = getLocs();
   const vMap = { [c]: v };
@@ -146,10 +161,10 @@ function vHome() {
     <div class="hkpis"><div><small>میانگین بهای هر ${CUR[c].n}</small><b>${mask(nf(v.avg))}</b></div><div><small>نرخ روز</small><b>${r ? nf(r.rate) : '—'}</b></div><div><small>سود/زیان ارزش (تومان)</small><b class="${v.unreal < 0 ? 'is-late' : ''}">${v.unreal == null ? '—' : mask((v.unreal < 0 ? '−' : '+') + nf(Math.abs(v.unreal)))}</b></div></div>
   </section>
   ${!bridgeFunded() && bridgeAdvance() ? '<p class="note">در انتظار اولین تحویل ارز · پیش‌پرداخت در محاسبهٔ تسویه منظور شده است.</p>' : ''}
-  <div class="acts"><button class="btn" onclick="openSpend()">💳 خرج ارزی</button><button class="btn" onclick="openMove()">⇄ جابه‌جایی</button></div>
-  ${multi() ? `<button class="btn" onclick="openSwap()">🔄 تبدیل ارز (یورو ↔ دلار)</button>` : ''}
+  <div class="${ls.length>1?'acts':''}"><button class="btn" onclick="openSpend()">💳 خرج ارزی</button>${ls.length>1?'<button class="btn" onclick="openMove()">⇄ جابه‌جایی</button>':''}</div>
+  ${multi() ? `<button class="btn" onclick="openSwap()">🔄 تبدیل ارز</button>` : ''}
   ${rateCard(c)}
-  ${marketWatchCard()}
+  ${ST.settings.watch.length?marketWatchCard():''}
   </div><div>
   <button class="note" type="button" id="fx-attention" onclick="openGhSheet()" ${bridgeOn()&&fxIssue?'':'hidden'}>${esc(fxIssue)}</button>
   ${ST.bridge.length ? `<h3 class="sec">پرداخت‌های ارسالی از «سرمایه»</h3><div class="list">${ST.bridge.map(b => `<button class="row tap" onclick="openSfBridge('${b.id}')"><span class="ri r-up">${svg(b.kind === 'pay' ? 'out' : 'in')}</span><div class="rb"><b>${b.kind === 'pay' ? 'پرداخت' : 'دریافت'} ${mask(nf(b.a) + ' تومان')}</b><small>${esc(b.bank || '')}${b.acc ? ' · ' + esc(b.acc) : ''} · ${fmtD(b.date)} — ${(m => m ? `<b style="color:var(--ok)">✓ ظاهراً در معاملهٔ «${esc(m.d.party || 'بدون نام')}» ثبت شده</b>` : 'لمس کنید تا به معامله وصل شود')(bridgeMatch(b))}</small></div></button>`).join('')}</div>` : ''}
@@ -202,7 +217,7 @@ function vDeals() {
   <div class="flt-row">
     <div class="seg"><button class="${DF === 'open' ? 'on' : ''}" onclick="DF='open';render()">باز</button><button class="${DF === 'all' ? 'on' : ''}" onclick="DF='all';render()">همه</button></div>
     <div class="seg"><button class="${DF_KIND === 'all' ? 'on' : ''}" onclick="DF_KIND='all';render()">همه نوع</button><button class="${DF_KIND === 'buy' ? 'on' : ''}" onclick="DF_KIND='buy';render()">خرید</button><button class="${DF_KIND === 'sell' ? 'on' : ''}" onclick="DF_KIND='sell';render()">فروش</button></div>
-    ${multi() ? `<div class="seg"><button class="${DF_CUR === 'ALL' ? 'on' : ''}" onclick="DF_CUR='ALL';render()">همه ارزها</button><button class="${DF_CUR === 'EUR' ? 'on' : ''}" onclick="DF_CUR='EUR';render()">€ یورو</button><button class="${DF_CUR === 'USD' ? 'on' : ''}" onclick="DF_CUR='USD';render()">$ دلار</button></div>` : ''}
+    ${multi() ? `<select aria-label="فیلتر ارز" onchange="DF_CUR=this.value;render()"><option value="ALL">همهٔ ارزها</option>${currencyOptions(DF_CUR)}</select>` : ''}
     <span class="dim" id="deals-count">${toFa(res.count)} مورد</span>
   </div>
   <div id="deals-list" style="margin-top:12px">${res.html}</div>
@@ -218,7 +233,7 @@ function openDeal(id, bid) {
   const r = lastRate(c);
   openSheet(`${sheetHead(d ? 'ویرایش معامله' : 'معاملهٔ جدید')}
   ${segPick('d_kind', [['buy', 'خرید ارز'], ['sell', 'فروش ارز']], k, 'dSync()')}
-  ${multi() ? `<div style="margin-top:8px">${segPick('d_cur', curOpts(), c, 'dSync(1)')}</div>` : ''}
+  ${currencyPicker('d_cur',c,'dSync(1)',!ST.started)}
   <div style="margin-top:8px">${segPick('d_loc', locOpts(), l, 'dSync()')}</div>
   <p class="dim" id="k_hint" style="margin:8px 2px 10px">${dealHint(k, l)}</p>
   ${bb ? `<p class="note">پس از ذخیره، ${bb.kind === 'pay' ? 'پرداخت' : 'دریافت'} ${nf(bb.a)} تومان (${fmtD(bb.date)}) از «سرمایه» خودکار به این معامله وصل و از فهرست برداشته می‌شود؛ لازم نیست آن را دستی وارد کنید.</p>` : ''}
@@ -240,8 +255,9 @@ function openDeal(id, bid) {
   dCalc();
 }
 function dSync(curChanged) {
-  const k = segVal('d_kind', 'buy'), c = segVal('d_cur', 'EUR');
+  const k = segVal('d_kind', 'buy'), c = segVal('d_cur', CV());
   if (curChanged) {
+    $('d_rate').value='';
     segSet('d_loc', defLoc(c));
     const r = lastRate(c);
     $('d_amt_l').textContent = 'مقدار ' + CUR[c].n;
@@ -266,7 +282,7 @@ async function saveDeal(id) {
   const amt = toDec(val('d_amt')), rate = toLn(val('d_rate')), fee = toLn(val('d_fee'));
   if (!(amt > 0)) return errIn('d_amt', 'مقدار ارز را وارد کنید');
   if (!(rate > 0)) return errIn('d_rate', 'نرخ را وارد کنید');
-  const cur = segVal('d_cur', 'EUR'), loc = segVal('d_loc', defLoc(cur));
+  const cur = segVal('d_cur', CV()), loc = segVal('d_loc', defLoc(cur));
   const x = { kind: segVal('d_kind', 'buy'), cur, loc, date, party: val('d_party'), amt, rate, fee, feeInSettlement:$('d_incl').checked, mkt: toLn(val('d_mkt')), note: val('d_note') };
   if (x.kind==='sell' && x.feeInSettlement && fee>=Math.round(amt*rate)) {
     $('deal-extra').open=true;
@@ -283,6 +299,10 @@ async function saveDeal(id) {
     let nd; const bid = window._bid || ''; const b = bid ? ST.bridge.find(z => z.id === bid) : null;
     if (bid && (!b || !bridgeDirection(b,x))) return ntf('جهت معامله با انتقال سرمایه سازگار نیست');
     const ok = await commit(() => {
+      if(!ST.started){
+        if(curs().length===1&&!inBook(ST,CV()))ST.settings.currencies=[cur];
+        ST.settings.cur=cur;ST.started=true;
+      }
       nd = addDeal(x);
       ST.settings.loc[x.cur] = x.loc;
       if (b) {
@@ -491,27 +511,29 @@ function marketWatchCard() {
   const feed = typeof marketCache === 'function' ? marketCache() : null;
   const r = feed?.rates && Object.fromEntries(Object.entries(feed.rates).filter(([k,q])=>
     Object.hasOwn(MARKET_SPECS,k) && freshMarketItem(feed,q) && validMarketValue(k,q)));
-  const fallback = Object.values(r || {}).some(q=>q.fallback);
+  const fallback = ST.settings.watch.some(k=>r?.[k]?.fallback);
   const stamp = k => r?.[k] ? ' · ' + marketStamp(r[k].fetchedMs) + (r[k].fallback ? ' *' : '') : '';
   const latest = feed?.updatedMs || feed?.observed;
   const notice = marketNotice || (latest && !marketToday(latest) ? 'آخرین اطلاعات مربوط به امروز نیست. برای دریافت نرخ امروز به‌روزرسانی کنید.' :
-    r && Object.keys(r).length < 6 ? 'برای بعضی موارد نرخ معتبر امروز در دسترس نیست.' : '');
+    r && wantedRates().some(k=>!r[k]) ? 'برای بعضی موارد نرخ معتبر امروز در دسترس نیست.' : '');
   const fmtUsd = (n, dec) => '\u2068' + toFa(Number(n).toLocaleString('en-US', { maximumFractionDigits: dec || 0 }).replace(/,/g, '٬')) + ' $\u2069';
-  return `<section class="mktbox">
+  return `<details class="mktbox" ${ST.settings.folded?'':'open'} ontoggle="watchFold(this)"><summary>تابلوی بازار</summary>
     <div class="mkt-hdr">
-      <h3>تابلوی بازار · وقت تهران</h3>
+      <small>وقت تهران</small>
       <div class="mkt-meta">${latest ? `<span>${marketStamp(latest,true)}</span>` : ''}<button class="mini" onclick="fetchMarketRates(true)">↻ بروزرسانی</button></div>
     </div>
     ${notice ? `<p class="rb-warn" role="status">${esc(notice)}</p>` : ''}
     ${r ? `<div class="mkt-grid">
-      <div class="mkt-item"><small>طلای ۱۸ عیار${stamp('GOLD18')}</small><b>${r.GOLD18 && r.GOLD18.toman ? nf(r.GOLD18.toman) + ' تومان' : '—'}</b><em>هر گرم</em></div>
-      <div class="mkt-item"><small>سکه امامی${stamp('SEKE')}</small><b>${r.SEKE && r.SEKE.toman ? nf(r.SEKE.toman) + ' تومان' : '—'}</b><em>طرح جدید</em></div>
-      <div class="mkt-item"><small>بیت‌کوین${stamp('BTC')}</small><b>${r.BTC && r.BTC.usd ? fmtUsd(r.BTC.usd, 0) : '—'}</b><em>${r.BTC && r.BTC.toman ? '≈ ' + nf(r.BTC.toman) + ' تومان' : 'قیمت جهانی'}</em></div>
-      <div class="mkt-item"><small>اونس جهانی طلا${stamp('ONS')}</small><b>${r.ONS && r.ONS.usd ? fmtUsd(r.ONS.usd, 2) : '—'}</b><em>${r.USD && r.EUR ? `دلار ${nf(r.USD.toman)}${stamp('USD')} · یورو ${nf(r.EUR.toman)}${stamp('EUR')}` : 'بازار جهانی'}</em></div>
+      ${ST.settings.watch.filter(k=>WATCH[k]).map(k=>{
+        const item=r[k],dollar=k==='ONS'||k==='BTC';
+        const price=!item?'—':dollar?fmtUsd(item.usd,k==='BTC'?0:2):nf(item.toman)+' تومان';
+        const sub=k==='BTC'&&item?.toman?nf(item.toman)+' تومان':k==='GOLD18'?'هر گرم':k==='SEKE'?'طرح جدید':dollar?'بازار جهانی':'هر واحد';
+        return `<div class="mkt-item"><small>${WATCH[k]}${stamp(k)}</small><b>${price}</b><em>${sub}</em></div>`;
+      }).join('')}
     </div>
     ${fallback ? '<p class="dim" style="margin:8px 0 0">* از منبع پشتیبان ایران‌مارکت</p>' : ''}
     ` : `<p class="dim" style="margin-top:8px">نرخ‌های بازار هنوز دریافت نشده — دکمهٔ بروزرسانی را بزنید.</p>`}
-  </section>`;
+  </details>`;
 }
 function rateGuard(v, c) {
   const r = lastRate(c);
@@ -604,8 +626,8 @@ function openSpend(id) {
   const c = s ? s.cur : CV();
   const v = vault(c), ls = getLocs();
   const loc = s ? s.loc : (ls.find(l => (v.L[l.id] || 0) > 0) || ls[0]).id;
-  openSheet(`${sheetHead(s ? 'ویرایش خرج ارزی' : 'خرج ارزی', 'ارزی که مستقیم خرج کرده‌اید؛ در «سرمایه» هزینه ثبت می‌شود')}
-  ${multi() ? segPick('s_cur', curOpts(), c, 'spCalc()') : ''}
+  openSheet(`${sheetHead(s ? 'ویرایش خرج ارزی' : 'خرج ارزی', bridgeOn()?'پس از همگام‌سازی، هزینه در «سرمایه» ثبت می‌شود.':'مبلغ از موجودی ارز کم می‌شود.')}
+  ${currencyPicker('s_cur',c,'spCalc()')}
   <div style="margin-top:8px">${segPick('s_loc', locOpts(), loc, 'spCalc()')}</div>
   ${field('مبلغ', decIn('s_amt', s ? s.amt : 0, 'spCalc()').replace('<input','<input data-start'))}<p class="note" id="s_info"></p>
   ${field('دسته', `<select id="s_cat">${SPEND_CATS.map(k => `<option${(s ? s.cat : 'سفر') === k ? ' selected' : ''}>${k}</option>`).join('')}</select>`)}
@@ -623,14 +645,14 @@ function spAt(c, loc, d) {
   try { const g = ledger(c, d); return { bal: g.L[loc] || 0, avg: g.avgNow }; } finally { ST.spends = keep; }
 }
 function spCalc() {
-  const c = segVal('s_cur', 'EUR'), l = segVal('s_loc', getLocs()[0].id), a = toDec(val('s_amt')), d = readDate('s_d') || today();
+  const c = segVal('s_cur', CV()), l = segVal('s_loc', getLocs()[0].id), a = toDec(val('s_amt')), d = readDate('s_d') || today();
   const x = spAt(c, l, d);
   const short = a > 0 && a > x.bal + 0.001;
   $('s_info').innerHTML = `موجودی «${esc(locName(l))}» در این تاریخ: <b>${fx(x.bal, c)}</b>${a && x.avg ? ` · ≈ <b>${nf(a * x.avg)}</b> تومان به میانگین خرید` : ''}`
     + (short ? `<br><b style="color:var(--late)">⚠️ در این تاریخ این مقدار ارز در «${esc(locName(l))}» ثبت نشده؛ تاریخ خرید/تأیید یا محل را بررسی کنید.</b>` : '');
 }
 async function saveSpend(id) {
-  const c = segVal('s_cur', 'EUR'), loc = segVal('s_loc', getLocs()[0].id), a = toDec(val('s_amt')), d = readDate('s_d');
+  const c = segVal('s_cur', CV()), loc = segVal('s_loc', getLocs()[0].id), a = toDec(val('s_amt')), d = readDate('s_d');
   if (!(a > 0)) return errIn('s_amt', 'مبلغ را وارد کنید');
   if (!d) return errIn('s_d', 'تاریخ نامعتبر است');
   const old = id ? byId(ST.spends, id) : null;
@@ -645,7 +667,7 @@ async function delSpend(id) { if (!confirm('این خرج حذف شود؟ (از 
 function openMove(id) {
   const ls = getLocs();
   if (ls.length < 2) {
-    openSheet(`${sheetHead('جابه‌جایی ارز')}<p class="note">برای جابه‌جایی حداقل دو محل نگهداری لازم است. از بخش تنظیمات، محل نگهداری جدید اضافه کنید.</p><button class="btn pri" onclick="openLocsSheet()">مدیریت محل‌های نگهداری</button>`);
+    openSheet(`${sheetHead('جابه‌جایی ارز')}<p class="note">برای جابه‌جایی حداقل دو محل نگهداری لازم است. یک محل نگهداری دیگر به صندوق اضافه کنید.</p><button class="btn pri" onclick="openLocsSheet()">مدیریت محل‌های نگهداری</button>`);
     return;
   }
   const m = id ? byId(ST.moves, id) : null;
@@ -653,7 +675,7 @@ function openMove(id) {
   const from = m ? m.from : (ls.find(l => (v.L[l.id] || 0) > 0) || ls[0]).id;
   const to = m ? m.to : (ls.find(l => l.id !== from) || ls[0]).id;
   openSheet(`${sheetHead(m ? 'ویرایش جابه‌جایی' : 'جابه‌جایی ارز', 'بین محل‌های نگهداری؛ روی بهای تمام‌شده اثری ندارد')}
-  ${multi() ? segPick('m_cur', curOpts(), c, 'mvInfo()') : ''}
+  ${currencyPicker('m_cur',c,'mvInfo()')}
   <div class="g2" style="margin-top:8px">
     ${field('از محل', `<select id="m_from" onchange="mvSyncTo()">${ls.map(l => `<option value="${esc(l.id)}"${l.id === from ? ' selected' : ''}>${esc(l.name)}</option>`).join('')}</select>`)}
     ${field('به محل', `<select id="m_to" onchange="mvInfo()">${ls.map(l => `<option value="${esc(l.id)}"${l.id === to ? ' selected' : ''}>${esc(l.name)}</option>`).join('')}</select>`)}
@@ -674,11 +696,11 @@ function mvSyncTo() {
   mvInfo();
 }
 function mvInfo() {
-  const c = segVal('m_cur', 'EUR'), f = val('m_from') || getLocs()[0].id;
+  const c = segVal('m_cur', CV()), f = val('m_from') || getLocs()[0].id;
   $('m_info').innerHTML = `موجودی «${esc(locName(f))}»: <b>${fx(vault(c).L[f] || 0, c)}</b>`;
 }
 async function saveMove(id) {
-  const c = segVal('m_cur', 'EUR'), from = val('m_from'), to = val('m_to'), a = toDec(val('m_amt')), d = readDate('m_d');
+  const c = segVal('m_cur', CV()), from = val('m_from'), to = val('m_to'), a = toDec(val('m_amt')), d = readDate('m_d');
   if (!from || !to || from === to) return errIn('m_to', 'مبدأ و مقصد باید متفاوت باشند');
   if (!(a > 0)) return errIn('m_amt', 'مقدار را وارد کنید');
   if (!d) return errIn('m_d', 'تاریخ نامعتبر است');
@@ -694,13 +716,16 @@ async function delMove(id) { if (!confirm('این جابه‌جایی حذف ش�
 
 function openSwap(id) {
   const w = id ? byId(ST.swaps, id) : null;
-  const dir = w ? `${w.fromCur}>${w.toCur}` : (CV() === 'USD' ? 'USD>EUR' : 'EUR>USD');
-  const [fromCur, toCur] = dir.split('>');
+  if(!multi())return openCurrencies();
+  const fromCur=w?w.fromCur:CV(),toCur=w?w.toCur:curs().find(k=>k!==fromCur);
   const ls = getLocs();
   const fromLoc = w ? w.fromLoc : defLoc(fromCur);
   const toLoc = w ? w.toLoc : defLoc(toCur);
-  openSheet(`${sheetHead(w ? 'ویرایش تبدیل ارز' : 'تبدیل مستقیم ارز', 'تبدیل مستقیم بین یورو و دلار؛ بهای تمام‌شده به ارز جدید منتقل می‌شود')}
-  ${segPick('sw_dir', [['EUR>USD', '€ یورو ← $ دلار'], ['USD>EUR', '$ دلار ← € یورو']], dir, 'swSync()')}
+  openSheet(`${sheetHead(w ? 'ویرایش تبدیل ارز' : 'تبدیل مستقیم ارز', 'بهای تمام‌شده به ارز جدید منتقل می‌شود')}
+  <div class="g2">
+    ${field('از ارز',`<select id="sw-from" onchange="swSync()">${currencyOptions(fromCur)}</select>`)}
+    ${field('به ارز',`<select id="sw-to" onchange="swSync()">${currencyOptions(toCur,curs().filter(k=>k!==fromCur))}</select>`)}
+  </div>
   <div class="g2" style="margin-top:10px">
     ${field(`<span id="sw_fl_l">از محل (${CUR[fromCur].n})</span>`, `<select id="sw_floc" onchange="swCalc()">${ls.map(l => `<option value="${esc(l.id)}"${l.id === fromLoc ? ' selected' : ''}>${esc(l.name)}</option>`).join('')}</select>`)}
     ${field(`<span id="sw_tl_l">به محل (${CUR[toCur].n})</span>`, `<select id="sw_tloc">${ls.map(l => `<option value="${esc(l.id)}"${l.id === toLoc ? ' selected' : ''}>${esc(l.name)}</option>`).join('')}</select>`)}
@@ -719,7 +744,9 @@ function openSwap(id) {
   swCalc();
 }
 function swSync() {
-  const [fc, tc] = segVal('sw_dir', 'EUR>USD').split('>');
+  const choices=curs().filter(k=>k!==val('sw-from'));
+  $('sw-to').innerHTML=currencyOptions(val('sw-to'),choices);
+  const fc=val('sw-from'),tc=val('sw-to');
   if ($('sw_fl_l')) $('sw_fl_l').textContent = `از محل (${CUR[fc].n})`;
   if ($('sw_tl_l')) $('sw_tl_l').textContent = `به محل (${CUR[tc].n})`;
   if ($('sw_fa_l')) $('sw_fa_l').textContent = `مقدار خروجی (${CUR[fc].n})`;
@@ -732,7 +759,7 @@ function swAt(c, loc, d) {
   try { const g = ledger(c, d); return { bal: g.L[loc] || 0, avg: g.avgNow }; } finally { ST.swaps = keep; }
 }
 function swCalc() {
-  const [fc, tc] = segVal('sw_dir', 'EUR>USD').split('>');
+  const fc=val('sw-from'),tc=val('sw-to');
   const floc = val('sw_floc') || defLoc(fc);
   const fa = toDec(val('sw_famt')), ta = toDec(val('sw_tamt')), d = readDate('sw_d') || today();
   const x = swAt(fc, floc, d);
@@ -743,7 +770,8 @@ function swCalc() {
     + (short ? `<br><b style="color:var(--late)">⚠️ در این تاریخ این مقدار ${CUR[fc].n} در «${esc(locName(floc))}» ثبت نشده است.</b>` : '');
 }
 async function saveSwap(id) {
-  const [fc, tc] = segVal('sw_dir', 'EUR>USD').split('>');
+  if(val('sw-from')===val('sw-to'))return ntf('دو ارز متفاوت انتخاب کنید');
+  const fc=val('sw-from'),tc=val('sw-to');
   const floc = val('sw_floc') || defLoc(fc), tloc = val('sw_tloc') || defLoc(tc);
   const fa = toDec(val('sw_famt')), ta = toDec(val('sw_tamt')), d = readDate('sw_d');
   if (!(fa > 0)) return errIn('sw_famt', 'مقدار خروجی را وارد کنید');
@@ -783,8 +811,8 @@ function vVault() {
     <p class="hero-s">بهای تمام‌شده: <b>${mask(nf(v.cost))}</b> تومان · میانگین هر ${CUR[c].n} <b>${mask(nf(v.avg))}</b></p></section>
   <div class="kpis" style="margin-top:12px"><div><small>ارزش روز</small><b>${v.mkt ? mask(nf(v.value)) : '—'}</b></div><div><small>سود/زیان ارزش (تحقق‌نیافته)</small><b class="${v.unreal < 0 ? 'is-late' : ''}">${v.unreal == null ? '—' : mask((v.unreal < 0 ? '−' : '+') + nf(Math.abs(v.unreal)))}</b></div>
    <div><small>سود فروش‌ها (تحقق‌یافته)</small><b>${mask(nf(v.realized))}</b></div><div><small>نرخ روز</small><b>${v.mkt ? nf(v.mkt) : '—'}</b></div></div>
-  <div class="acts"><button class="btn" onclick="openSpend()">💳 خرج ارزی</button><button class="btn" onclick="openMove()">⇄ جابه‌جایی</button></div>
-  ${multi() ? `<button class="btn" onclick="openSwap()">🔄 تبدیل ارز (یورو ↔ دلار)</button>` : ''}
+  <div class="${ls.length>1?'acts':''}"><button class="btn" onclick="openSpend()">💳 خرج ارزی</button>${ls.length>1?'<button class="btn" onclick="openMove()">⇄ جابه‌جایی</button>':''}</div>
+  ${multi() ? `<button class="btn" onclick="openSwap()">🔄 تبدیل ارز</button>` : ''}
   ${flow.length ? `<h3 class="sec">خرج‌ها، جابه‌جایی‌ها و تبدیل‌ها</h3><div class="list">${flow.map(f => {
     if (f.t === 's') return `<button class="row tap" onclick="openSpend('${f.x.id}')"><span class="ri r-late">${svg('spend')}</span><div class="rb"><b>خرج ${mask(fx(f.x.amt, c))} · ${esc(f.x.cat)}</b><small>${fmtD(f.x.date)} · ${esc(locName(f.x.loc))}${f.x.note ? ' · ' + esc(f.x.note) : ''} · ≈ ${mask(nf(sc[f.x.id] || 0))} تومان${v.noStock[f.x.id] ? ' · <b style="color:var(--late)">⚠️ موجودی آن تاریخ کافی نبود</b>' : ''}</small></div></button>`;
     if (f.t === 'm') return `<button class="row tap" onclick="openMove('${f.x.id}')"><span class="ri r-up">${svg('move')}</span><div class="rb"><b>جابه‌جایی ${mask(fx(f.x.amt, c))}</b><small>${fmtD(f.x.date)} · از ${esc(locName(f.x.from))} به ${esc(locName(f.x.to))}${f.x.note ? ' · ' + esc(f.x.note) : ''}</small></div></button>`;
@@ -792,6 +820,7 @@ function vVault() {
     return `<button class="row tap" onclick="openSwap('${w.id}')"><span class="ri r-ok">${svg('swap')}</span><div class="rb"><b>تبدیل ${mask(fx(w.fromAmt, w.fromCur))} ← ${mask(fx(w.toAmt, w.toCur))}</b><small>${fmtD(w.date)} · ${esc(locName(w.fromLoc))} به ${esc(locName(w.toLoc))} · ≈ ${mask(nf(swc[w.id] || 0))} تومان${w.note ? ' · ' + esc(w.note) : ''}${w.fromCur === c && v.swapNoStock[w.id] ? ' · <b style="color:var(--late)">⚠️ موجودی آن تاریخ کافی نبود</b>' : ''}</small></div></button>`;
   }).join('')}</div>
     ${flowN > 12 ? `<button class="btn" onclick="FLOWALL=!FLOWALL;render()">${FLOWALL ? 'نمایش ۱۲ مورد آخر' : 'نمایش همه (' + toFa(flowN) + ')'}</button>` : ''}` : ''}
+  <button class="btn" onclick="openLocsSheet()">مدیریت محل‌های نگهداری</button>
   <h3 class="sec">شمارش صندوق <button class="info" onclick="openCountInfo()" aria-label="شمارش صندوق یعنی چه؟">ⓘ</button></h3>${ls.map(l => cRow(l.id)).join('') ? `<div class="list">${ls.map(l => cRow(l.id)).join('')}</div>` : '<p class="dim">هنوز شمارشی ثبت نشده.</p>'}
   <div class="acts"><button class="btn" onclick="openCount()">ثبت شمارش</button><button class="btn" onclick="openRate()">نرخ روز</button></div>
   <h3 class="sec">موجودی اولیه</h3><div class="list"><div class="row"><div class="rb"><b>${openDesc}</b><small>${o ? mask(nf(o.cost)) + ' تومان · ' + fmtD(o.date) : ''}</small></div><div class="ra"><button class="mini" onclick="openOpening()">ویرایش</button></div></div></div>`;
@@ -862,7 +891,7 @@ function openLocsSheet() {
   }).join('')}</div>
   <h3 class="sec">افزودن محل جدید</h3>
   <div class="rb-in"><input id="loc_new" placeholder="مثلاً گاوصندوق، بانک…" autocomplete="off" onkeydown="if(event.key==='Enter')saveNewLoc()"><button class="btn pri" onclick="saveNewLoc()">افزودن</button></div>
-  <button class="btn" style="margin-top:14px" onclick="openSettings()">بازگشت به تنظیمات</button>`);
+  <button class="btn" onclick="closeSheet();go('vault')">بازگشت به صندوق</button>`);
 }
 async function saveNewLoc() {
   const name = val('loc_new');
@@ -883,33 +912,109 @@ async function delLocRow(id) {
 }
 
 // ---------------- Settings ----------------
-function openSettings() {
-  const s = ST.settings, hasUsd = multi() && !s.usd;
-  openSheet(`${sheetHead('تنظیمات', 'صرافی ' + APP_VERSION)}
-  ${field('حالت نمایش', `<select id="st_th"><option value="auto"${s.theme === 'auto' ? ' selected' : ''}>خودکار</option><option value="light"${s.theme === 'light' ? ' selected' : ''}>روشن</option><option value="dark"${s.theme === 'dark' ? ' selected' : ''}>تیره</option></select>`)}
-  <label class="f" style="display:flex;align-items:center;gap:10px"><input type="checkbox" id="st_usd" style="width:20px;height:20px"${s.usd ? ' checked' : ''}><span style="margin:0">دلار هم دارم (یورو همیشه فعال است)</span></label>
-  <label class="f" style="display:flex;align-items:center;gap:10px"><input type="checkbox" id="st_auto_rate" style="width:20px;height:20px"${s.autoRate !== false ? ' checked' : ''}><span style="margin:0">دریافت خودکار نرخ روز یورو و دلار (بدون بازنویسی نرخ دستی امروز)</span></label>
-  ${hasUsd ? '<p class="dim">دلار ثبت‌شده دارید؛ تا وقتی رکورد دلاری هست نمایش داده می‌شود.</p>' : ''}
-  <button class="btn pri" onclick="saveSettings()">ذخیره</button>
-  <div class="divider"></div><h3 class="sec m0">محل‌های نگهداری ارز</h3><p class="dim">${getLocs().map(l => esc(l.name)).join(' · ')}</p><button class="btn" onclick="openLocsSheet()">مدیریت محل‌های نگهداری</button>
-  <div class="divider"></div><h3 class="sec m0">امنیت و قفل برنامه</h3><p class="dim">${pinEnabled() ? 'فعال — تنظیمات جدید GitHub با کلید قفل محافظت می‌شوند' : 'غیرفعال — برای محافظت از دسترسی و رمزنگاری توکن، رمز بگذارید'}</p>
-  ${pinEnabled() ? `<div class="acts"><button class="btn" onclick="lockNow()">قفل سریع</button><button class="btn" onclick="openPinSheet()">تغییر / حذف رمز</button></div>` : `<button class="btn" onclick="openPinSheet()">تنظیم رمز ورود</button>`}
-  <div class="divider"></div><h3 class="sec m0">پشتیبان GitHub</h3><p class="dim" id="gh-status">${esc(ghStatusText())}</p><button class="btn" onclick="openGhSheet()">تنظیم پشتیبان GitHub</button>
-  <div class="divider"></div><h3 class="sec m0">اتصال به «سرمایه»</h3><p class="dim">${!bridgeOn() ? 'برای تبادل، گزینهٔ ارتباط با سرمایه و کد اتصال را در تنظیمات پشتیبان GitHub بررسی کنید.' : fxIssue ? esc(fxIssue) : bridgeReady() ? 'فعال — ارزش خالص ارز برای حساب «ارز» و خرج‌های ارزی به‌عنوان هزینه به سرمایه ارسال می‌شود' : 'منتظر ثبت موجودی اولیه یا اولین معاملهٔ تأییدشده'}</p>
-  <div class="divider"></div><h3 class="sec m0">فایل پشتیبان</h3><div class="acts"><button class="btn" onclick="doBackup()">تهیهٔ فایل پشتیبان</button>
-  <label class="btn" style="position:relative">بازیابی از فایل<input type="file" accept=".json,application/json" onchange="restoreFile(this)" style="position:absolute;inset:0;opacity:0"></label></div>
-  <p class="credit" dir="ltr">Creator : Ahmad Rezazadeh</p>`);
+const WATCH={...Object.fromEntries(FX_CODES.map(c=>[c,CUR[c].n])),GOLD18:'طلای ۱۸ عیار',SEKE:'سکه امامی',BTC:'بیت‌کوین',ONS:'اونس جهانی طلا'};
+const APPEARANCE={auto:'مطابق سیستم',light:'روشن',dark:'تیره'};
+const settingIcons={
+  look:'<circle cx="12" cy="12" r="9"/><path d="M12 3v18M12 3a9 9 0 0 1 0 18" fill="currentColor"/>',
+  rate:'<circle cx="9" cy="9" r="6"/><path d="M9 6v6m1.6-5H8.5a1 1 0 0 0 0 2h1a1 1 0 1 1 0 2H7.4M9 17a6 6 0 1 0 8-8"/>',
+  pin:'<rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 4v3"/>',
+  copy:'<path d="M6 18a5 5 0 0 1-1-10 7 7 0 0 1 13 1 4.5 4.5 0 0 1 0 9M12 21v-9m-3 3 3-3 3 3"/>',
+  link:'<path d="m10 14 4-4m-3-3 2-2a4.2 4.2 0 0 1 6 6l-2 2m-4 4-2 2a4.2 4.2 0 0 1-6-6l2-2"/>',
+  info:'<circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.5"/>'
+};
+function prefRow(icon,title,status,action){
+  return `<button class="pref-row" onclick="${action}"><span class="pref-icon"><svg viewBox="0 0 24 24" aria-hidden="true">${settingIcons[icon]}</svg></span><strong>${title}</strong><small>${esc(status)}</small><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg></button>`;
 }
-async function saveSettings() {
-  ST.settings.theme = val('st_th');
-  ST.settings.usd = !!($('st_usd') && $('st_usd').checked);
-  ST.settings.autoRate = !!($('st_auto_rate') && $('st_auto_rate').checked);
-  if (!multi()) ST.settings.cur = 'EUR';
-  applyTheme();
-  if(!await sv())return;
-  closeSheet();
-  render();
-  ntf('ذخیره شد');
+const prefBack='<button class="btn back-pref" onclick="openSettings()">بازگشت به تنظیمات</button>';
+function openSettings(){
+  const list=curs(), c=ghCfg();
+  const needs=localStorage.getItem(GH_CONFLICT)==='1'||localStorage.getItem('sarafi_backup_failed');
+  const backup=needs?'نیاز به بررسی':backupOn()?(localStorage.getItem(GH_LAST)?'خودکار':'در انتظار ارسال'):c.owner?'نیاز به تنظیم':'دستی';
+  openSheet(sheetHead('تنظیمات')+`<div class="pref-group">
+    ${prefRow('look','ظاهر برنامه',APPEARANCE[ST.settings.theme]||APPEARANCE.auto,'openAppearance()')}
+    ${prefRow('rate','ارزها و نرخ‌ها',list.length>2?toFa(list.length)+' ارز':list.map(k=>CUR[k].n).join(' و '),'openCurrencies()')}
+    ${prefRow('pin','امنیت و قفل',pinEnabled()?'فعال':'غیرفعال','openSecurity()')}
+    </div><div class="pref-group">
+    ${prefRow('copy','پشتیبان و بازیابی',backup,'openBackups()')}
+    ${prefRow('link','اتصال به برنامه‌ها',bridgeOn()?(fxIssue?'نیاز به بررسی':'سرمایه'):'اختیاری','openConnections()')}
+    ${prefRow('info','دربارهٔ برنامه',APP_VERSION,'openAbout()')}</div>`);
+}
+async function preferences(patch,redraw=true){
+  if(editing||restoring||writeBlocked||__appLocked){ntf('ذخیرهٔ تنظیمات فعلاً ممکن نیست.');return false;}
+  const owner=ST,prior=ST.settings;
+  ST.settings={...prior,...patch};
+  const draft=ST.settings;
+  const saved=await sv();
+  if(!saved&&ST===owner&&ST.settings===draft)ST.settings=prior;
+  if(ST!==owner||__appLocked)return false;
+  if(patch.theme)applyTheme();
+  if(redraw)render();
+  if(saved&&(patch.autoRate||patch.currencies||patch.watch))fetchMarketRates(false);
+  return saved;
+}
+function openAppearance(){
+  openSheet(sheetHead('ظاهر برنامه')+'<div class="pref-group">'+Object.entries(APPEARANCE).map(([id,name])=>
+    `<button class="pref-choice" aria-pressed="${ST.settings.theme===id}" onclick="setAppearance('${id}')">${name}<span aria-hidden="true">${ST.settings.theme===id?'✓':''}</span></button>`).join('')+'</div>'+prefBack);
+}
+async function setAppearance(theme){
+  await preferences({theme});
+  if($('sheet').querySelector('.pref-choice')&&$('ov').classList.contains('on'))openAppearance();
+}
+function watchFold(el){
+  if(el.isConnected&&el.open===!!ST.settings.folded)preferences({folded:!el.open},false);
+}
+function switchRow(title,checked,fn,note='',locked=false){
+  return `<label class="setting-toggle"><span>${title}${note?`<small>${note}</small>`:''}</span><input type="checkbox" role="switch" ${checked?'checked':''} ${locked?'disabled':''} onchange="${fn}"></label>`;
+}
+function openCurrencies(){
+  const list=curs();
+  openSheet(sheetHead('ارزها و نرخ‌ها')+
+    switchRow('به‌روزرسانی خودکار نرخ‌ها',ST.settings.autoRate!==false,'preferences({autoRate:this.checked})','نرخ دستی امروز حفظ می‌شود.')+
+    `<h3 class="sec">ارزهای دفتر</h3><div class="pref-group">
+      ${FX_CODES.map(c=>switchRow(CUR[c].n,list.includes(c),`toggleCurrency(this,'${c}')`,c+(inBook(ST,c)?' · دارای سابقه':''),inBook(ST,c))).join('')}
+    </div>`+prefRow('rate','تابلوی بازار',ST.settings.watch.length?toFa(ST.settings.watch.length)+' مورد':'خاموش','openWatch()')+prefBack);
+}
+async function toggleCurrency(el,c){
+  const next=el.checked?[...curs(),c]:curs().filter(k=>k!==c);
+  if(!next.length||inBook(ST,c)){el.checked=true;ntf('حداقل یک ارز باید فعال باشد.');return;}
+  DF_CUR='ALL';
+  if(!await preferences({currencies:next,cur:next.includes(CV())?CV():next[0]}))el.checked=curs().includes(c);
+}
+function openWatch(){
+  openSheet(sheetHead('تابلوی بازار','فقط موارد انتخابی در خانه نمایش داده می‌شوند.')+
+    '<div class="pref-group">'+Object.entries(WATCH).map(([k,name])=>switchRow(name,ST.settings.watch.includes(k),`setWatch(this,'${k}')`)).join('')+
+    '</div><button class="btn" onclick="preferences({watch:[]});openCurrencies()">پنهان کردن تابلو</button><button class="btn" onclick="openCurrencies()">بازگشت به ارزها و نرخ‌ها</button>');
+}
+async function setWatch(el,k){
+  const watch=ST.settings.watch.filter(x=>x!==k);
+  if(el.checked)watch.push(k);
+  if(!await preferences({watch,folded:false}))el.checked=ST.settings.watch.includes(k);
+}
+function openSecurity(){
+  if(!pinEnabled())return openPinSheet();
+  openSheet(sheetHead('امنیت و قفل','قفل برنامه فعال است')+'<button class="btn pri" onclick="lockNow()">قفل فوری</button><button class="btn" onclick="openPinSheet()">تغییر یا حذف رمز</button>'+prefBack);
+}
+function openBackups(){
+  const at=ST.settings.lastBackup;
+  openSheet(sheetHead('پشتیبان و بازیابی')+`
+    <h3 class="sec">فایل روی دستگاه</h3>
+    <p class="dim">${at?'آخرین تهیهٔ فایل '+new Date(at).toLocaleString('fa-IR'):'فایل را در محلی امن نگه دارید.'}</p>
+    <button class="btn pri" onclick="doBackup()">تهیهٔ فایل پشتیبان</button>
+    <label class="btn" style="position:relative">بازیابی از فایل<input type="file" aria-label="بازیابی از فایل" accept=".json,application/json" onchange="restoreFile(this)" style="position:absolute;inset:0;opacity:0;width:100%"></label>
+    <h3 class="sec">پشتیبان آنلاین</h3>
+    <p class="dim" id="gh-status">${ghCfg().owner?esc(ghStatusText()):'پشتیبان خودکار فعال نیست.'}</p>
+    ${ghOn()?`<button class="btn" onclick="ghBackup(false)" ${backupOn()?'':'disabled'}>پشتیبان رمزدار الآن</button><button class="btn" onclick="ghHist()">تاریخچه و بازیابی</button><div id="gh-hist"></div>`:''}
+    <button class="btn" onclick="openGhSheet()">تنظیمات پیشرفتهٔ پشتیبان</button>`+prefBack);
+}
+function openConnections(){
+  openSheet(sheetHead('اتصال به برنامه‌ها')+`
+    <h3 class="sec">سرمایه</h3>
+    <p class="dim">تبادل اختیاری موجودی، پرداخت‌ها و خرج‌های ارزی با سرمایه از طریق مخزن خصوصی مشترک انجام می‌شود.</p>
+    ${ghOn()&&ghCfg().share?fxControls():'<p class="dim">برای شروع، در تنظیمات اتصال، تبادل با سرمایه را فعال کنید و کد اتصال بسازید.</p>'}
+    <button class="btn" onclick="openGhSheet()">تنظیمات اتصال</button>`+prefBack);
+}
+function openAbout(){
+  openSheet(sheetHead('دربارهٔ برنامه')+`<div class="start-card"><h2>صرافی</h2><p>دفتر شخصی خرید، فروش و نگهداری ارز</p><bdi>${APP_VERSION}</bdi><p class="credit" dir="ltr">Creator · Ahmad Rezazadeh</p></div>`+prefBack);
 }
 
 // ---------------- Boot ----------------

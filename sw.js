@@ -1,7 +1,7 @@
 // «صرافی» service worker — bump CACHE with every release (matches APP_VERSION).
-const CACHE = 'sarafi-v3-7-1';
+const CACHE = 'sarafi-v4-0-0';
 const FILES = [
-  './', './index.html', './styles.css', './ledger.js?v=3.7.1', './sync.js?v=3.7.1', './app.js?v=3.7.1',
+  './', './index.html', './styles.css?v=4.0.0', './ledger.js?v=4.0.0', './sync.js?v=4.0.0', './app.js?v=4.0.0',
   './manifest.json', './icon-32.png', './icon-152.png', './icon-167.png', './icon-180.png',
   './icon-192.png', './icon-512.png', './icon-192-maskable.png', './icon-512-maskable.png',
   './Vazirmatn.woff2', './Lalezar.ttf'

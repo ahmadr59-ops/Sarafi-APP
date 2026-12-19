@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fetch daily EUR, USD, Gold 18K, Emami Coin, Global Gold Ounce, and BTC rates.
+"""Fetch daily EUR, USD, CNY, AED, TRY, GBP, CAD, Gold 18K, Emami Coin, Global Gold Ounce, and BTC rates.
 
 Uses Python standard library only. Designed for scheduled GitHub Actions runs
 that publish rates.json to the separate `rates` branch.
@@ -20,6 +20,11 @@ UA = "Mozilla/5.0 Sarafi-Rates/1.0"
 TEHRAN_TZ = datetime.timezone(datetime.timedelta(hours=3, minutes=30))
 
 BOUNDS = {
+    "CNY_toman": (1000, 15_000_000),
+    "TRY_toman": (100, 15_000_000),
+    "AED_toman": (1000, 15_000_000),
+    "GBP_toman": (10000, 15_000_000),
+    "CAD_toman": (10000, 15_000_000),
     "USD_toman": (10_000, 10_000_000),
     "EUR_toman": (10_000, 15_000_000),
     "GOLD18_toman": (100_000, 500_000_000),
@@ -114,6 +119,10 @@ def fetch_tgju() -> dict[str, dict[str, Any]]:
                 out["USD"] = {"toman": usd, "source": "TGJU"}
             if eur:
                 out["EUR"] = {"toman": eur, "source": "TGJU"}
+            for code in ("CNY", "AED", "TRY", "GBP", "CAD"):
+                quote = rial_to_toman("price_" + code.lower(), code + "_toman")
+                if quote:
+                    out[code] = {"toman": quote, "source": "TGJU"}
             if gold18:
                 out["GOLD18"] = {"toman": gold18, "source": "TGJU"}
             if seke:
@@ -201,7 +210,7 @@ def main() -> int:
         quote["stale"] = False
         quote["proxy"] = quote.get("source") not in {"TGJU", "Coinbase", "CoinGecko"}
     # A previous price is not a new observation.
-    for k in ("EUR", "USD", "GOLD18", "SEKE", "ONS", "BTC"):
+    for k in ("EUR", "USD", "CNY", "AED", "TRY", "GBP", "CAD", "GOLD18", "SEKE", "ONS", "BTC"):
         if k not in rates and isinstance(prev_rates.get(k), dict):
             rates[k] = dict(prev_rates[k], stale=True)
 

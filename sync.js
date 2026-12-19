@@ -110,6 +110,10 @@ async function loadState() {
   // Keep untouched copies before one-time major upgrades
   if (raw && !(raw.v >= 2)) { try { await dbSet('state_v1_backup', JSON.parse(JSON.stringify(raw))); } catch (e) {} }
   if (raw && raw.v === 2) { try { await dbSet('state_v2_backup', JSON.parse(JSON.stringify(raw))); } catch (e) {} }
+  if(raw?.v===3&&!writeBlocked){
+    try{if(!await dbGet('state_v3_backup'))await dbSet('state_v3_backup',JSON.parse(JSON.stringify(raw)));}
+    catch{stopWrites('ذخیرهٔ نسخهٔ قبل از ارتقا ممکن نشد. فضای دستگاه را بررسی کنید.');}
+  }
   ST = normalize(raw);
   reopenDetachedPayments();
   if (!writeBlocked && raw && !(raw.v >= 3)) await sv();
@@ -182,7 +186,7 @@ async function downloadOrShare(text, name, mime, title) {
 }
 async function doBackup() {
   const t = today();
-  if (await downloadOrShare(JSON.stringify({ type: 'sarafi-backup', version: 3, exportedAt: Date.now(), state: ST }), `sarafi-backup-${t.y}-${t.m + 1}-${t.d}.json`, 'application/json', 'پشتیبان صرافی')) {
+  if (await downloadOrShare(JSON.stringify({ type: 'sarafi-backup', version: 4, exportedAt: Date.now(), state: ST }), `sarafi-backup-${t.y}-${t.m + 1}-${t.d}.json`, 'application/json', 'پشتیبان صرافی')) {
     ST.settings.lastBackup = Date.now();
     if(await sv())ntf('فایل پشتیبان آماده شد');
   }
@@ -191,9 +195,9 @@ async function doBackup() {
 function restoreCandidate(d){
   const obj=x=>x&&typeof x==='object'&&!Array.isArray(x)&&!Object.hasOwn(x,'__proto__');
   const arrays=['openings','rates','deals','moves','spends','swaps','counts','bridge'];
-  if(!obj(d)||d.sarafiEnc!=null||!Array.isArray(d.deals)||(d.v!=null&&![1,2,3].includes(d.v))||
+  if(!obj(d)||d.sarafiEnc!=null||!Array.isArray(d.deals)||(d.v!=null&&![1,2,3,4].includes(d.v))||
     (d.settings!=null&&!obj(d.settings))||(d.bridgeDone!=null&&!obj(d.bridgeDone))||
-    arrays.some(k=>(Object.hasOwn(d,k)||d.v===3)&&(!Array.isArray(d[k])||!d[k].every(obj))))
+    arrays.some(k=>(Object.hasOwn(d,k)||d.v>=3)&&(!Array.isArray(d[k])||!d[k].every(obj))))
     throw Error('ساختار نسخهٔ پشتیبان معتبر نیست.');
   const ledger=normalize(d);
   if(ledger.fxLinks!=null&&(!obj(ledger.fxLinks)||Object.entries(ledger.fxLinks).some(([id,row])=>
@@ -226,7 +230,7 @@ async function restoreFile(input) {
     const f=input.files[0];if(!f)return;
     const owner=ST,queue=saveQueue;
     const d=JSON.parse(await f.text());
-    if(d.type!=='sarafi-backup'||!d.state||d.version>3)throw Error();
+    if(d.type!=='sarafi-backup'||!d.state||d.version>4)throw Error();
     const next=restoreCandidate(d.state);
     if(!confirm('همهٔ داده‌های فعلی با فایل پشتیبان جایگزین شود؟'))return;
     await replaceLedger(next,'state_before_restore',()=>ST===owner&&queue===saveQueue);
@@ -329,7 +333,7 @@ async function switchPin(next,key,previous) {
 
 function openPinSheet() {
   const on = pinEnabled();
-  openSheet(`${sheetHead(on ? 'تغییر / حذف رمز ورود' : 'تنظیم رمز ورود', 'محافظت از اپ و رمزنگاری توکن GitHub روی این دستگاه')}
+  openSheet(`${sheetHead(on ? 'تغییر / حذف رمز ورود' : 'تنظیم رمز ورود', 'برای باز کردن دفتر روی این دستگاه')}
   ${on ? field('رمز فعلی', `<input id="pin_cur" type="password" inputmode="numeric" autocomplete="off">`) : ''}
   ${field(on ? 'رمز جدید (برای تغییر)' : 'رمز ورود (حداقل ۴ کاراکتر یا رقم)', `<input id="pin_new" type="password" inputmode="numeric" autocomplete="off">`)}
   ${field('تکرار رمز جدید', `<input id="pin_new2" type="password" inputmode="numeric" autocomplete="off">`)}
@@ -772,7 +776,7 @@ function publishStatus() {
     if (!bridgeOn() || __appLocked || !canSendFx()) return false;
     await requireCurrentBook();
     const by = {}; let value = 0, cost = 0; const sc = {};
-    ['EUR', 'USD'].forEach(c => {
+    FX_CODES.forEach(c => {
       const v = vault(c); sc[c] = v.spendCost;
       if (!v.amt && !v.cost) return;
       by[c] = { amt: v.amt, mkt: v.mkt, value: v.value, cost: v.cost };
@@ -934,7 +938,7 @@ async function fxStart(btn,recover=false){
  if(!ghOn()||!ghCfg().share||panel.dataset.pending)return;
  if(bridgeOn()&&!confirm('ابتدا صف قبلی را در هر دو اپ بررسی کنید. کد جدید، صندوق جدا می‌سازد و باید دوباره در سرمایه وارد شود. ادامه؟'))return;
  const ctx=ghContext(),dest=ghDest(ctx.cfg);
- ctx.valid=()=>panel.isConnected&&$('ov').classList.contains('on')&&!$('gh-save').disabled;
+ ctx.valid=()=>panel.isConnected&&$('ov').classList.contains('on')&&!$('gh-save')?.disabled;
  panel.dataset.pending='1';btn.disabled=true;note.textContent='در حال بررسی مخزن خصوصی…';
  try{
    const code=recover?val('fx-in').trim():FxChannel.generate();
@@ -1111,8 +1115,13 @@ async function getMarketDocument(src, parse) {
   } catch { return null; }
   finally { clearTimeout(tm); }
 }
+function wantedRates(){
+  const keys=[...curs(),...ST.settings.watch.filter(k=>Object.hasOwn(MARKET_SPECS,k))];
+  if(keys.includes('BTC'))keys.push('USD');
+  return [...new Set(keys)];
+}
 function marketComplete(feed) {
-  return Object.keys(MARKET_SPECS).every(k=>feed?.rates?.[k] &&
+  return wantedRates().every(k=>feed?.rates?.[k] &&
     freshMarketItem(feed,feed.rates[k]) && validMarketValue(k,feed.rates[k]));
 }
 async function collectMarket(manual,cached) {
@@ -1120,7 +1129,7 @@ async function collectMarket(manual,cached) {
   const secondary = () => getMarketDocument({url:IRAN_MARKET_URL},readIranMarket);
   const started = manual ? secondary() : null;
   const primary = await getMarketDocument(first,readMarketBoard);
-  const complete = primary && Object.keys(primary.rates).length === 6;
+  const complete = primary && wantedRates().every(k=>primary.rates[k]);
   const checkBackup = manual || !complete || Date.now()-primary.observed > 1800000;
   const [backup,...mirrors] = await Promise.all([
     started || (checkBackup ? secondary() : null),
@@ -1136,7 +1145,7 @@ async function collectMarket(manual,cached) {
     'دریافت قیمت معتبر از منابع بازار ممکن نشد. اتصال را بررسی کنید.';
   else if (!gotQuotes) marketNotice = !marketToday(observed) ?
     'تاریخ قیمت دریافتی قدیمی است. نرخ معتبر امروز دریافت نشد.' : 'منابع نرخ مستقیم و معتبر برای امروز نداشتند.';
-  else if (Object.keys(rates).length < 6) marketNotice = 'برای بعضی موارد نرخ معتبر امروز در دسترس نیست.';
+  else if (wantedRates().some(k=>!rates[k])) marketNotice = 'برای بعضی موارد نرخ معتبر امروز در دسترس نیست.';
   else marketNotice = '';
   const stored = {v:3, rates, updatedMs, observed:observed || cached?.observed || cached?.updatedMs || 0,
     _fetchedAt:gotQuotes ? Date.now() : 0};
@@ -1146,6 +1155,7 @@ async function collectMarket(manual,cached) {
 }
 async function fetchMarketRates(manual) {
   if (__appLocked || restoring) return null;
+  if(!manual&&ST.settings.autoRate===false&&!ST.settings.watch.length)return null;
   if (marketBusy) {
     if (manual) ntf('دریافت قیمت‌ها در جریان است.');
     return null;
@@ -1163,11 +1173,11 @@ async function fetchMarketRates(manual) {
       if (editing || writeBlocked) message = 'ثبت نرخ در دفتر فعلاً ممکن نیست.';
       else {
         const before = JSON.stringify(ST.rates);
-        const res = applyAutoRates(stored);
+        const res = applyAutoRates(stored,{codes:curs()});
         if (manual && res.skippedGuard.length) {
           const msg = res.skippedGuard.map(g => `${CUR[g.cur].n}: ${nf(g.rate)} در مقابل ${nf(g.prev)}`).join('\n');
           if (confirm(`نرخ دریافتی بیش از ۱۵٪ با آخرین نرخ ثبت‌شده تفاوت دارد:\n${msg}\n\nبا این حال اعمال شود؟`)) {
-            res.applied.push(...applyAutoRates(stored, {force:true}).applied);
+            res.applied.push(...applyAutoRates(stored, {force:true,codes:curs()}).applied);
           } else message = 'نرخ دارای اختلاف بیش از ۱۵٪ ثبت نشد.';
         }
         if (res.applied.length) {

@@ -155,10 +155,10 @@ test('failed local persistence cannot confirm a payment or replace the working l
 });
 test('newer or broken backup structures are rejected before replacement',t=>{
   const {run}=fixture(t);
-  for(const bad of ["{v:4,deals:[]}","{v:'next',deals:[]}","{v:3,deals:[]}","{...def(),moves:[null]}"]){
+  for(const bad of ["{...def(),v:5}","{v:4,deals:[]}","{v:'next',deals:[]}","{v:3,deals:[]}","{...def(),moves:[null]}"]){
     assert.throws(()=>run('restoreCandidate('+bad+')'));
   }
-  assert.equal(run('restoreCandidate({...def(),v:2}).v'),3);
+  assert.equal(run('restoreCandidate({...def(),v:2}).v'),4);
 });
 test('an unpriced spend cannot replace the last usable report',async t=>{
   const {run,connect,writes,mem}=fixture(t);await connect({share:true});

@@ -11,11 +11,28 @@
 //   • Revaluation is never income.
 // All internal months are 0-based.
 // ============================================================
-const APP_VERSION = 'v3.7.1';
+const APP_VERSION = 'v4.0.0';
 const FA = '۰۱۲۳۴۵۶۷۸۹';
 const MFA = ['فروردین', 'اردیبهشت', 'خرداد', 'تیر', 'مرداد', 'شهریور', 'مهر', 'آبان', 'آذر', 'دی', 'بهمن', 'اسفند'];
 const WD = ['یکشنبه', 'دوشنبه', 'سه‌شنبه', 'چهارشنبه', 'پنجشنبه', 'جمعه', 'شنبه'];
-const CUR = { EUR: { n: 'یورو', s: '€' }, USD: { n: 'دلار', s: '$' } };
+const CUR = {
+  EUR:{n:'یورو',s:'€'}, USD:{n:'دلار آمریکا',s:'$'}, AED:{n:'درهم امارات',s:'AED'},
+  TRY:{n:'لیر ترکیه',s:'₺'}, GBP:{n:'پوند انگلیس',s:'£'}, CAD:{n:'دلار کانادا',s:'CAD'}, CNY:{n:'یوان چین',s:'CNY'}
+};
+const FX_CODES=Object.keys(CUR);
+function currencyCode(c) {
+  if(!FX_CODES.includes(c))throw Error('ارز پشتیبانی نمی‌شود');
+  return c;
+}
+function inBook(book,c){
+  return ['deals','openings','spends','moves','counts'].some(k=>book[k].some(x=>x.cur===c)) ||
+    book.swaps.some(w=>w.fromCur===c||w.toCur===c);
+}
+function bookCurrencies(book){
+  const selected=book.settings.currencies;
+  const list=FX_CODES.filter(c=>selected.includes(c)||inBook(book,c));
+  return list.length?list:['USD'];
+}
 const SPEND_CATS = ['سفر', 'خرید', 'خوراک', 'هدیه', 'درمان', 'آموزش', 'سایر'];
 
 function toFa(s) { return String(s).replace(/[0-9]/g, d => FA[d]); }
@@ -68,15 +85,16 @@ function fmtD(d) { return d ? `${toFa(d.d)} ${MFA[d.m]} ${toFa(d.y)}` : '—'; }
 // ---------------- State & Migration ----------------
 function def() {
   return {
-    v: 3,
+    v: 4,
     settings: {
       theme: 'auto',
       lastBackup: 0,
-      usd: false,
+      currencies: ['USD'],
+      watch: [],
       autoRate: true,
-      cur: 'EUR',
+      cur: 'USD',
       loc: {},
-      locs: [{ id: 'me', name: 'نزد خودم' }, { id: 'safe', name: 'صندوق / امانت' }]
+      locs: [{id:'me',name:'کیف پول'}]
     },
     started: false,
     openings: [],
@@ -117,11 +135,12 @@ function migrateV1(s) {
 }
 
 function normalize(s) {
-  const raw = s || {};
+  if(!s||!Object.keys(s).length)return def();
+  const raw = s;
   const wasPreV3 = !!(raw && Object.keys(raw).length && !(raw.v >= 3));
   if (!(raw.v >= 2)) migrateV1(raw);
   const base = def();
-  const o = Object.assign(base, raw);
+  const o = Object.assign({},base,raw);
   o.settings = Object.assign(base.settings, raw.settings || {});
   if (!o.settings.loc || typeof o.settings.loc !== 'object') o.settings.loc = {};
   ['openings', 'rates', 'deals', 'moves', 'spends', 'swaps', 'counts', 'bridge'].forEach(k => {
@@ -188,7 +207,23 @@ function normalize(s) {
   });
 
   if (!o.started && o.openings.length) o.started = true;
-  o.v = 3;
+  for(const key of ['openings','deals','moves','spends','counts','rates'])o[key].forEach(x=>currencyCode(x.cur));
+  for(const w of o.swaps){
+    if(currencyCode(w.fromCur)===currencyCode(w.toCur))throw Error('ارزهای تبدیل باید متفاوت باشند');
+  }
+  const pref=o.settings;
+  const old=!(raw.v>=4);
+  if(old){
+    pref.currencies=pref.usd||raw.settings?.cur==='USD'?['EUR','USD']:['EUR'];
+    pref.cur=raw.settings?.cur==='USD'?'USD':'EUR';
+    pref.watch=['GOLD18','SEKE','BTC','ONS'];
+  }
+  if(!Array.isArray(pref.currencies))pref.currencies=[];
+  pref.currencies=bookCurrencies(o);
+  if(!pref.currencies.includes(pref.cur))pref.cur=pref.currencies[0];
+  if(!Array.isArray(pref.watch))pref.watch=[];
+  delete pref.usd;
+  o.v=4;
   return o;
 }
 
@@ -237,7 +272,7 @@ function removeLoc(id) {
   if (getLocs().length <= 1) throw new Error('حداقل یک محل نگهداری باید وجود داشته باشد');
   if (locInUse(id)) throw new Error('این محل در سوابق استفاده شده و قابل حذف نیست');
   ST.settings.locs = ST.settings.locs.filter(l => l.id !== id);
-  ['EUR', 'USD'].forEach(c => {
+  FX_CODES.forEach(c => {
     if (ST.settings.loc && ST.settings.loc[c] === id) ST.settings.loc[c] = ST.settings.locs[0].id;
   });
 }
@@ -253,15 +288,15 @@ const openSum = o => {
   if (o && o.bals && typeof o.bals === 'object') return Object.values(o.bals).reduce((s, v) => s + (+v || 0), 0);
   return (+o.sahar || 0) + (+o.me || 0);
 };
-// dollar shows up when it is switched on — or as soon as any dollar record exists
-const multi = () => !!ST.settings.usd || ST.deals.some(d => d.cur === 'USD') || ST.openings.some(o => o.cur === 'USD') || ST.spends.some(s => s.cur === 'USD') || ST.moves.some(m => m.cur === 'USD') || ST.swaps.some(w => w.fromCur === 'USD' || w.toCur === 'USD');
-const curs = () => multi() ? ['EUR', 'USD'] : ['EUR'];
-const CV = () => multi() && ST.settings.cur === 'USD' ? 'USD' : 'EUR';
-function lastRate(c) { c = c || 'EUR'; return ST.rates.filter(r => r.cur === c).sort((a, b) => cmpD(b.date, a.date) || (b.at || 0) - (a.at || 0))[0] || null; }
+// Recorded currencies remain accessible even when omitted from preferences.
+const curs=()=>bookCurrencies(ST);
+const multi=()=>curs().length>1;
+function CV(){const list=curs();return list.includes(ST.settings.cur)?ST.settings.cur:list[0];}
+function lastRate(c) { c = c || CV(); return ST.rates.filter(r => r.cur === c).sort((a, b) => cmpD(b.date, a.date) || (b.at || 0) - (a.at || 0))[0] || null; }
 
 const sumLocs = L => Object.values(L).reduce((s, v) => s + (+v || 0), 0);
 
-// Chronological replay of ALL currencies together so EUR<->USD swaps transfer exact Toman cost basis.
+// Chronological replay of ALL currencies together so swaps transfer exact Toman cost basis.
 function ledgerAll(upTo) {
   const locIds = getLocs().map(l => l.id);
   const mkState = () => {
@@ -269,10 +304,10 @@ function ledgerAll(upTo) {
     locIds.forEach(id => { L[id] = 0; });
     return { L, cost: 0, realized: 0, lastAvg: 0, dealGain: {}, spendCost: {}, swapCost: {}, noStock: {}, sellNoStock: {}, swapNoStock: {} };
   };
-  const S = { EUR: mkState(), USD: mkState() };
-  const fallAvg = { EUR: 0, USD: 0 };
+  const S = Object.fromEntries(FX_CODES.map(c=>[c,mkState()]));
+  const fallAvg = {};
 
-  ['EUR', 'USD'].forEach(c => {
+  FX_CODES.forEach(c => {
     let fA = 0, fC = 0;
     ST.openings.filter(o => o.cur === c).forEach(o => { fA += openSum(o); fC += +o.cost || 0; });
     ST.deals.filter(d => d.cur === c && d.kind === 'buy' && d.done).forEach(d => { fA += d.amt; fC += tom(d) + (+d.fee || 0); });
@@ -367,7 +402,7 @@ function ledgerAll(upTo) {
     }
   }
 
-  ['EUR', 'USD'].forEach(c => {
+  FX_CODES.forEach(c => {
     const st = S[c];
     Object.keys(st.L).forEach(k => { st.L[k] = r2(st.L[k]); });
     const tot = sumLocs(st.L);
@@ -377,10 +412,10 @@ function ledgerAll(upTo) {
   return S;
 }
 
-function ledger(c, upTo) { return ledgerAll(upTo)[c || 'EUR']; }
+function ledger(c, upTo) { return ledgerAll(upTo)[c || CV()]; }
 
 function vault(c) {
-  c = c || 'EUR';
+  c = c || CV();
   const g = ledger(c);
   const amt = r2(sumLocs(g.L));
   const r = lastRate(c), mkt = r ? r.rate : 0;
@@ -418,8 +453,8 @@ function addDeal(x) {
   const d = {
     id: uid(),
     kind: x.kind === 'sell' ? 'sell' : 'buy',
-    cur: x.cur === 'USD' ? 'USD' : 'EUR',
-    loc: x.loc || defLoc(x.cur === 'USD' ? 'USD' : 'EUR'),
+    cur: currencyCode(x.cur||CV()),
+    loc: x.loc || defLoc(currencyCode(x.cur||CV())),
     date: x.date,
     party: (x.party || '').trim(),
     amt,
@@ -443,28 +478,28 @@ function addPay(dealId, p) {
   return r;
 }
 function setDone(dealId, done, date) { const d = byId(ST.deals, dealId); d.done = !!done; d.doneDate = done ? (date || today()) : null; }
-function addRate(rate, date, c) { const r = +rate; if (!(r > 0)) throw new Error('نرخ نامعتبر است'); ST.rates.push({ id: uid(), cur: c || 'EUR', date: date || today(), rate: r, at: Date.now() }); }
-function addCount(amt, date, c, loc) { const g = ledger(c, date); const k = { id: uid(), cur: c, loc, date: date || today(), amt: +amt, expected: g.L[loc] || 0, at: Date.now() }; ST.counts.push(k); return k; }
+function addRate(rate, date, c) { const r = +rate; if (!(r > 0)) throw new Error('نرخ نامعتبر است'); ST.rates.push({ id: uid(), cur: currencyCode(c||CV()), date: date || today(), rate: r, at: Date.now() }); }
+function addCount(amt, date, c, loc) { c=currencyCode(c||CV()); const g = ledger(c, date); const k = { id: uid(), cur: c, loc, date: date || today(), amt: +amt, expected: g.L[loc] || 0, at: Date.now() }; ST.counts.push(k); return k; }
 function addMove(x) {
   const a = +x.amt; if (!(a > 0)) throw new Error('مقدار را وارد کنید');
   const ls = getLocs();
   const to = x.to || (ls.find(l => l.id !== x.from) || ls[0]).id;
   if (!x.from || !to || x.from === to) throw new Error('مبدأ و مقصد باید متفاوت باشند');
-  const m = { id: uid(), cur: x.cur, amt: a, from: x.from, to, date: x.date, note: (x.note || '').trim(), at: Date.now() };
+  const m = { id: uid(), cur: currencyCode(x.cur||CV()), amt: a, from: x.from, to, date: x.date, note: (x.note || '').trim(), at: Date.now() };
   ST.moves.push(m);
   return m;
 }
 function addSpend(x) {
   const a = +x.amt; if (!(a > 0)) throw new Error('مبلغ را وارد کنید');
-  const s = { id: uid(), cur: x.cur, amt: a, loc: x.loc || defLoc(x.cur), date: x.date, cat: x.cat || 'سایر', note: (x.note || '').trim(), at: Date.now() };
+  const s = { id: uid(), cur: currencyCode(x.cur||CV()), amt: a, loc: x.loc || defLoc(x.cur), date: x.date, cat: x.cat || 'سایر', note: (x.note || '').trim(), at: Date.now() };
   ST.spends.push(s);
   return s;
 }
 function addSwap(x) {
   const fromAmt = +x.fromAmt, toAmt = +x.toAmt;
   if (!(fromAmt > 0) || !(toAmt > 0)) throw new Error('مقدار هر دو ارز را وارد کنید');
-  const fromCur = x.fromCur === 'USD' ? 'USD' : 'EUR';
-  const toCur = x.toCur === 'USD' ? 'USD' : 'EUR';
+  const fromCur = currencyCode(x.fromCur);
+  const toCur = currencyCode(x.toCur);
   if (fromCur === toCur) throw new Error('ارز مبدأ و مقصد باید متفاوت باشند');
   const w = {
     id: uid(), fromCur, fromAmt, fromLoc: x.fromLoc || defLoc(fromCur),
@@ -479,7 +514,7 @@ function addSwap(x) {
 function bridgeParts() {
   const p = { bases: [], paidInTransit: 0, owedByMe: 0, owedToMe: 0, receivedEarly: 0 };
   let base = 0;
-  ['EUR', 'USD'].forEach(c => {
+  FX_CODES.forEach(c => {
     const v = vault(c);
     if (!v.amt && !v.cost) return;
     const b = v.mkt ? v.value : v.cost;
@@ -613,7 +648,7 @@ function marketDiffSummary(c) {
 }
 
 function buildExportCSV() {
-  const vMap = { EUR: vault('EUR'), USD: vault('USD') };
+  const vMap = Object.fromEntries(curs().map(c=>[c,vault(c)]));
   const csvCell = v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
   const isoJ = d => d ? `${d.y}/${String(d.m + 1).padStart(2, '0')}/${String(d.d).padStart(2, '0')}` : '';
   const rows = [];
@@ -656,6 +691,11 @@ function buildExportCSV() {
 
 // ---------------- Auto Market Rates ----------------
 const MARKET_SPECS = {
+  CNY: ['CNY_IRR_FREE','unit','IRR',1000,15000000],
+  TRY: ['TRY_IRR_FREE','unit','IRR',100,15000000],
+  AED: ['AED_IRR_FREE','unit','IRR',1000,15000000],
+  GBP: ['GBP_IRR_FREE','unit','IRR',10000,15000000],
+  CAD: ['CAD_IRR_FREE','unit','IRR',10000,15000000],
   EUR: ['EUR_IRR_FREE', 'unit', 'IRR', 10000, 15000000],
   USD: ['USD_IRR_FREE', 'unit', 'IRR', 10000, 10000000],
   GOLD18: ['GOLD_18K_IRR', 'gram', 'IRR', 100000, 500000000],
@@ -748,7 +788,7 @@ function applyAutoRates(feed, opts) {
   const res = { applied: [], skippedManual: [], skippedGuard: [] };
   if (!feed || !feed.rates || typeof feed.rates !== 'object') return res;
   const {y,m,d:day} = today(), d = {y,m,d:day};
-  for (const c of ['EUR', 'USD']) {
+  for (const c of opts.codes||FX_CODES) {
     const item = feed.rates[c];
     if (!freshMarketItem(feed,item) || !validMarketValue(c,item)) continue;
     const rate = item.toman;
