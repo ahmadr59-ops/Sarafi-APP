@@ -18,7 +18,11 @@ function fixture(t){
       assert.ok(url.startsWith('https://api.github.com/repos/demo/test'));
       assert.equal(opt.redirect,'error');assert.equal(opt.credentials,'omit');
       const path=url.split('/demo/test')[1];req.push({path,method:opt.method,body:opt.body});
-      const result=await context.respond(path,opt);
+      let result=await context.respond(path,opt);
+      if(result?.content&&result?.sha&&path.includes('fx1-')&&opt.method==='GET'){
+        const data=JSON.parse(Buffer.from(result.content,'base64'));
+        result={...result,content:await run('FxChannel.seal')(context.link,path.includes('inbox')?'inbox':'status',data)};
+      }
       return new Response(JSON.stringify(result),{status:result===null?404:200});
     }
   });
@@ -28,7 +32,13 @@ function fixture(t){
   const config={owner:'demo',repo:'test',token:'fake-local-demo',pass:'only-for-this-test',approved:true,share:false};
   for(const key of ['owner','repo','token','pass'])el('gh-'+key).value=config[key];
   el('gh-repeat').value=config.pass;
-  const connect=(extra={})=>run('persistGhCfg('+JSON.stringify({...config,...extra})+')');
+  const connect=async(extra={})=>{
+    await run('persistGhCfg('+JSON.stringify({...config,...extra})+')');
+    if(extra.share&&!context.link){
+      context.link=await run("FxChannel.derive(FxChannel.generate(),'demo/test')");
+      run("FxChannel.load=async()=>link;FxChannel.active=dest=>dest===link.dest?link.ref:null");
+    }
+  };
   const writes=()=>req.filter(r=>r.method==='PUT');
   t.after(()=>run('stopGh()'));
   return {run,connect,req,context,mem,el,db,writes,config,messages};
@@ -108,7 +118,7 @@ test('duplicate read and removal preserve unrelated transfers',async t=>{
   assert.equal(await run('fetchSfInbox()'),2);assert.equal(await run('fetchSfInbox()'),0);
   assert.ok(await run("ST.bridgeDone.one=1;sfInboxRemove('one',ST.bridge[0])"));
   const sent=JSON.parse(writes()[0].body);assert.equal(sent.sha,sha);
-  assert.deepEqual(Object.keys(JSON.parse(Buffer.from(sent.content,'base64')).items),['two']);
+  assert.deepEqual(Object.keys((await run('FxChannel.open')(context.link,'inbox',{...file({}),content:sent.content})).items),['two']);
 });
 test('status keeps protocol v2, excludes free text, and never replaces an unknown envelope',async t=>{
   const {run,context,connect,writes}=fixture(t);await connect({share:true});
@@ -119,7 +129,9 @@ test('status keeps protocol v2, excludes free text, and never replaces an unknow
   context.respond=old;
   assert.ok(await run('publishStatus()'));
   const payload=Buffer.from(JSON.parse(writes()[0].body).content,'base64').toString();
-  assert.equal(JSON.parse(payload).v,2);assert.ok(!payload.includes('secret-note'));
+  assert.equal(JSON.parse(payload).v,1);assert.ok(!payload.includes('spends'));
+  const st=await run('FxChannel.open')(context.link,'status',{...file({}),content:JSON.parse(writes()[0].body).content});
+  assert.equal(st.v,2);assert.ok(!JSON.stringify(st).includes('secret-note'));
 });
 test('a later change to a transfer with the same id prevents deleting it',async t=>{
   const {run,context,connect,writes}=fixture(t);await connect({share:true});
@@ -159,4 +171,18 @@ test('a conflict suspends automatic backup even if the remote file is missing',a
   assert.equal(await run('ghBackup(true)'),false);
   assert.equal(writes().length,0);assert.ok(await run('ghBackup(false)'));
   assert.equal(mem.has('sarafi_gh_conflict'),false);
+});
+test('FX1 requires both permission and a key, rejects wrong file, account, plaintext and damage',async t=>{
+  const {run,req,connect}=fixture(t);await connect();
+  run('__ghSecretCache.values.share=true;ST.bridgeCleared=true');
+  assert.equal(await run('publishStatus()'),false);assert.equal(req.length,0);
+  const c=run('FxChannel'),l=await c.derive(c.generate(),'demo/test');
+  const box={...file({}),content:await c.seal(l,'status',{x:123})};
+  assert.equal((await c.open(l,'status',box)).x,123);
+  await assert.rejects(c.open(l,'inbox',box));
+  await assert.rejects(c.open({...l,dest:'demo/else'},'status',box));
+  await assert.rejects(c.open(l,'status',file({x:123})));
+  const e=JSON.parse(Buffer.from(box.content,'base64'));
+  e.ct=(e.ct.startsWith('a')?'b':'a')+e.ct.slice(1);
+  await assert.rejects(c.open(l,'status',file(e)));
 });
