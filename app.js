@@ -93,7 +93,7 @@ function curSeg() {
   const c = CV();
   return `<div class="seg cur">${['EUR', 'USD'].map(k => `<button class="${k === c ? 'on' : ''}" onclick="setCV('${k}')">${CUR[k].s} ${CUR[k].n}</button>`).join('')}</div>`;
 }
-async function setCV(c) { ST.settings.cur = c; render(); try { await dbSet('state', JSON.parse(JSON.stringify(ST))); } catch (e) {} }
+async function setCV(c) { if(editing||restoring||writeBlocked)return; ST.settings.cur=c; if(await sv())render(); }
 function segPick(id, opts, cur, on) {
   return `<div class="seg" id="${id}" data-v="${cur}">${opts.map(([k, l]) => `<button type="button" data-k="${k}" class="${k === cur ? 'on' : ''}" onclick="segSet('${id}','${k}');${on || ''}">${l}</button>`).join('')}</div>`;
 }
@@ -124,7 +124,7 @@ function vHome() {
     return `<section class="empty"><h3>شروع: موجودی صندوق</h3>
       <p>ارزی که الان دارید (در محل‌های نگهداری خود) و بهای تمام‌شدهٔ کل آن را وارد کنید. بعداً هم قابل اصلاح است.</p>
       <button class="btn pri" onclick="openOpening('EUR')">ثبت موجودی اولیه</button>
-      <button class="btn" onclick="ST.started=true;sv().then(render)">از صفر شروع کن</button></section>`;
+      <button class="btn" onclick="commit(()=>{ST.started=true},'دفتر آماده شد')">از صفر شروع کن</button></section>`;
   }
   const c = CV(), v = vault(c), e = exposures(), r = lastRate(c), ls = getLocs();
   const vMap = { [c]: v };
@@ -273,12 +273,12 @@ async function saveDeal(id) {
     return errIn('d_fee','کارمزد باید کمتر از مبلغ فروش باشد');
   }
   if (id) {
-    await commit(() => {
+    const saved=await commit(() => {
       const d = byId(ST.deals, id);
       Object.assign(d, { kind: x.kind, cur: x.cur, loc: x.loc, date, party: x.party.trim(), amt, rate, fee, feeInSettlement:x.feeInSettlement, mkt: x.mkt, note: x.note.trim() });
       ST.settings.loc[x.cur] = x.loc;
     }, 'معامله ویرایش شد');
-    openDealView(id);
+    if(saved)openDealView(id);
   } else {
     let nd; const bid = window._bid || ''; const b = bid ? ST.bridge.find(z => z.id === bid) : null;
     if (bid && (!b || !bridgeDirection(b,x))) return ntf('جهت معامله با انتقال سرمایه سازگار نیست');
@@ -286,13 +286,14 @@ async function saveDeal(id) {
       nd = addDeal(x);
       ST.settings.loc[x.cur] = x.loc;
       if (b) {
-        addPay(nd.id, { date: b.date, amount: b.a, ref: [b.bank, b.acc].filter(Boolean).join(' · ') });
+        const payment=addPay(nd.id, { date: b.date, amount: b.a, ref: [b.bank, b.acc].filter(Boolean).join(' · ') });
         ST.bridge = ST.bridge.filter(z => z.id !== bid);
-        queueFxReceipt(b,1);
+        queueFxReceipt(b,1,nd,payment);
       }
     }, b ? 'معامله ثبت شد و پرداخت به آن وصل شد' : 'معامله ثبت شد');
+    if(!ok)return;
     window._bid = '';
-    if (ok && b) scheduleFxSync();
+    if (b) scheduleFxSync();
     if (nd) openDealView(nd.id);
   }
 }
@@ -318,7 +319,7 @@ function openDealView(id) {
     : `<div class="row"><span class="ri r-late">${svg('late')}</span><div class="rb"><b>هنوز تأیید نشده</b></div><div class="ra"><button class="mini ok" onclick="doneToggle('${id}',true)">تأیید</button></div></div>
     <div style="margin-top:8px">${field('تاریخ تحویل / تأیید ارز', dateIn('dn_date', today()))}</div>`}
   <h3 class="sec">۲) تومان ${buy ? '(شما پرداخت می‌کنید)' : '(طرف واریز می‌کند)'} — ${tHead}</h3>
-  ${d.pays.length ? `<div class="list">${d.pays.map(p => `<div class="row"><span class="ri r-ok">${svg('ok')}</span><div class="rb"><b>${nf(p.amount)} تومان</b><small>${fmtD(p.date)}${p.ref ? ' · ' + esc(p.ref) : ''}</small></div><div class="ra"><button class="mini" onclick="delPay('${id}','${p.id}')">حذف</button></div></div>`).join('')}</div>` : ''}
+  ${d.pays.length ? `<div class="list">${d.pays.map(p => `<div class="row"><span class="ri r-ok">${svg('ok')}</span><div class="rb"><b>${nf(p.amount)} تومان</b><small>${fmtD(p.date)}${p.ref ? ' · ' + esc(p.ref) : ''}</small></div><div class="ra">${Object.values(ST.fxLinks||{}).some(x=>x.deal===id&&x.payment===p.id)?`<button class="mini" onclick="detachFxPayment('${id}','${p.id}')">لغو اتصال</button>`:''}<button class="mini" onclick="delPay('${id}','${p.id}')">حذف</button></div></div>`).join('')}</div>` : ''}
   ${rem > 1 ? `<div class="g2">${field('مبلغ', money('p_amt', rem, '', "updatePaymentLabel()"))}${field(buy ? 'به کارت / حساب' : 'از / به حساب', `<input id="p_ref" placeholder="${buy ? 'مثلاً کارت ۶۰۳۷…' : 'مثلاً تجارت'}">`)}</div>
     ${field('تاریخ', dateIn('p_date', today()))}<div class="confirm-bar"><button class="btn pri" id="payment-action" data-title="ثبت ${buy ? 'پرداخت' : 'دریافت'}" onclick="savePay('${id}')">ثبت ${buy ? 'پرداخت' : 'دریافت'} · ${nf(rem)} تومان</button></div>` : ''}
   ${d.note ? `<p class="note">${esc(d.note)}</p>` : ''}
@@ -364,13 +365,29 @@ async function savePay(id) {
   const date = readDate('p_date'); if (!date) return errIn('p_date', 'تاریخ نامعتبر است');
   const a = toLn(val('p_amt')); if (!(a > 0)) return errIn('p_amt', 'مبلغ را وارد کنید');
   if (a > remT(byId(ST.deals, id)) + 1 && !confirm('مبلغ از باقی‌مانده بیشتر است. ثبت شود؟')) return;
-  await commit(() => addPay(id, { date, amount: a, ref: val('p_ref') }), 'ثبت شد');
-  openDealView(id);
+  const button=$('payment-action');
+  if(!button||button.disabled||editing)return;
+  button.disabled=true;
+  try{
+    const ref=val('p_ref');
+    if(await commit(()=>addPay(id,{date,amount:a,ref}),'ثبت شد'))openDealView(id);
+  }finally{button.disabled=false;}
+}
+async function detachFxPayment(deal,payment){
+  const entry=Object.entries(ST.fxLinks||{}).find(([,x])=>x.deal===deal&&x.payment===payment);
+  if(!entry||!confirm('اتصال لغو شود؟ پرداخت و گردش بانک حفظ می‌شوند. گردش به صف بررسی برمی‌گردد.'))return;
+  const [id,link]=entry;
+  await commit(()=>{
+    delete ST.bridgeDone[id];
+    delete ST.fxLinks[id];
+    if(ST.fxCleanup)delete ST.fxCleanup[id];
+    if(!ST.bridge.some(x=>x.id===id))ST.bridge.push({...link.source,review:true});
+  },'اتصال لغو شد. هر دو ثبت محفوظ‌اند.');
 }
 async function delPay(id, pid) {
-  if (!confirm('این ردیف حذف شود؟')) return;
-  await commit(() => { const d = byId(ST.deals, id); editBridgePosition(() => { d.pays = d.pays.filter(p => p.id !== pid); }); }, 'ردیف حذف شد');
-  openDealView(id);
+  const linked=Object.values(ST.fxLinks||{}).some(l=>l.deal===id&&l.payment===pid);
+  if (!confirm(linked?'این پرداخت به سرمایه متصل است. گردش بانک حفظ و برای تطبیق دوباره باز شود؟':'این ردیف حذف شود؟')) return;
+  if(await commit(() => { const d = byId(ST.deals, id); editBridgePosition(() => { d.pays = d.pays.filter(p => p.id !== pid); }); }, 'ردیف حذف شد'))openDealView(id);
 }
 async function shareDeal(id) {
   const d = byId(ST.deals, id);
@@ -382,33 +399,59 @@ async function shareDeal(id) {
 function bridgeMatch(b, dealId) {
   return matchingPayments(b,dealId)[0] || null;
 }
+// A corrected bank transfer must not silently create a second payment.
+async function confirmFxCorrection(id){
+  const b=ST.bridge.find(x=>x.id===id),match=linkedPayment(id);
+  if(!b?.review||!match||!bridgeDirection(b,match.d))return;
+  if(!confirm('مبلغ و تاریخ پرداخت قبلی مطابق بانک اصلاح شود؟ پرداخت تازه ساخته نمی‌شود.'))return;
+  await commit(()=>{
+    match.p.amount=b.a;match.p.date={...b.date};
+    ST.bridge=ST.bridge.filter(x=>x.id!==id);
+    queueFxReceipt(b,1,match.d,match.p);
+  },'پرداخت قبلی اصلاح شد');
+}
 function openSfBridge(id) {
   const b = ST.bridge.find(x => x.id === id); if (!b) return;
+  const match=linkedPayment(id);
+  if(b.review&&match){
+    const {d,p}=match;
+    return openSheet(`${sheetHead('بررسی اصلاح بانک',esc(d.party||'بدون نام'))}
+      <p>پرداخت قبلی ${nf(p.amount)} تومان · ${fmtD(p.date)}</p>
+      <p>گردش بانک ${nf(b.a)} تومان · ${fmtD(b.date)}</p>
+      ${bridgeDirection(b,d)?`<button class="btn pri" onclick="confirmFxCorrection('${id}')">اصلاح همین پرداخت</button>`:'<p>جهت معامله تغییر کرده است. ردیف قبلی را بررسی کنید.</p>'}
+      <button class="btn" onclick="openDealView('${d.id}')">مشاهدهٔ معامله</button>`);
+  }
   const kind = b.kind === 'pay' ? 'buy' : 'sell';
   const L = ST.deals.filter(d => d.kind === kind && remT(d) > 1).sort((p, q) => Math.abs(remT(p) - b.a) - Math.abs(remT(q) - b.a));
   openSheet(`${sheetHead((b.kind === 'pay' ? 'پرداخت ' : 'دریافت ') + nf(b.a) + ' تومان', esc(b.bank || '') + ' · ' + fmtD(b.date))}
+  ${b.review?'<p class="note">این گردش نیاز به بررسی دوباره دارد. ثبت بانک محفوظ است.</p>':''}
   <p class="dim">این ${b.kind === 'pay' ? 'پرداخت' : 'دریافت'} مربوط به کدام معامله است؟ معاملهٔ هم‌مبلغ بالای فهرست است.</p>
-  ${L.length ? `<div class="list">${L.map(d => `<button class="row tap" onclick="sfAssign('${id}','${d.id}')"><div class="rb"><b>${esc(d.party || 'بدون نام')} · ${fx(d.amt, d.cur)}</b><small>${fmtD(d.date)} · مانده ${nf(remT(d))} تومان${remT(d) === b.a ? ' · ✓ هم‌مبلغ' : ''}</small></div></button>`).join('')}</div>` : '<p class="note">معاملهٔ بازی با این نوع نیست. «معاملهٔ جدید» بزنید.</p>'}
+  ${L.length ? `<div class="list">${L.map(d => `<button class="row tap" onclick="sfAssign('${id}','${d.id}')"><div class="rb"><b>${esc(d.party || 'بدون نام')} · ${fx(d.amt, d.cur)}</b><small>${fmtD(d.date)} · مانده ${nf(remT(d))} تومان${remT(d) === b.a ? ' · ✓ هم‌مبلغ' : ''}</small></div></button>`).join('')}</div>` : '<p class="note">معاملهٔ بازی با این نوع نیست. ابتدا پرداخت‌های مشابه را بررسی کنید.</p>'}
   ${matchingPayments(b).map(({d,p}) => `<p class="note">${b.kind === 'pay' ? 'پرداخت' : 'دریافت'} مشابه · ${fmtD(p.date)} · ${esc(d.party || 'بدون نام')} · ${fx(d.amt,d.cur)}</p>
-  <button class="btn" onclick="sfDone('${id}','${d.id}','${p.id}')">همین مورد قبلاً ثبت شده، ببند</button>`).join('')}
+  <button class="btn" onclick="sfDone('${id}','${d.id}','${p.id}')">اتصال به همین پرداخت قبلی</button>`).join('')}
   <div class="acts"><button class="btn" onclick="closeSheet();openDeal('','${id}')">معاملهٔ جدید (همین پرداخت به آن وصل می‌شود)</button><button class="btn" onclick="sfIgnore('${id}')">نادیده</button></div>`);
 }
 async function sfAssign(id, dealId) {
   const b = ST.bridge.find(x => x.id === id); if (!b) return;
+  if(b.review&&linkedPayment(id))return openSfBridge(id);
   if (!bridgeDirection(b, ST.deals.find(d => d.id === dealId))) return ntf('جهت انتقال با معامله سازگار نیست');
   const m = bridgeMatch(b, dealId);
-  if (m && !confirm(`⚠️ در این معامله پرداختی با همین مبلغ (${nf(m.p.amount)} تومان، ${fmtD(m.p.date)}) ثبت شده است.\nدوباره ثبت شود؟\n\n(اگر همان پرداخت است، «لغو» و سپس «همین مورد قبلاً ثبت شده، ببند» را بزنید.)`)) return;
+  if (m && !confirm(`⚠️ در این معامله پرداختی با همین مبلغ (${nf(m.p.amount)} تومان، ${fmtD(m.p.date)}) ثبت شده است.\nدوباره ثبت شود؟\n\n(اگر همان پرداخت است، «لغو» و سپس «اتصال به همین پرداخت قبلی» را بزنید.)`)) return;
   const ok = await commit(() => {
-    addPay(dealId, { date: b.date, amount: b.a, ref: [b.bank, b.acc].filter(Boolean).join(' · ') });
+    const payment=addPay(dealId, { date: b.date, amount: b.a, ref: [b.bank, b.acc].filter(Boolean).join(' · ') });
     ST.bridge = ST.bridge.filter(x => x.id !== id);
-    queueFxReceipt(b,1);
+    queueFxReceipt(b,1,byId(ST.deals,dealId),payment);
   }, 'به معامله وصل شد');
   if (ok) scheduleFxSync();
 }
 async function sfDone(id,dealId,paymentId) {
   const b = ST.bridge.find(x => x.id === id);
   if (!b || !matchingPayments(b,dealId).some(m=>m.p.id===paymentId)) return;
-  const ok = await commit(() => { ST.bridge = ST.bridge.filter(x => x.id !== id); queueFxReceipt(b,1); }, 'بسته شد — پرداخت قبلاً در معامله ثبت شده بود');
+  const deal=byId(ST.deals,dealId),payment=byId(deal.pays,paymentId);
+  const ok=await commit(()=>{
+    ST.bridge=ST.bridge.filter(x=>x.id!==id);
+    queueFxReceipt(b,1,deal,payment);
+  },'اتصال ثبت شد. پرداخت قبلی محفوظ است.');
   if (ok) scheduleFxSync();
 }
 async function sfIgnore(id) {
@@ -849,7 +892,7 @@ async function saveSettings() {
   ST.settings.autoRate = !!($('st_auto_rate') && $('st_auto_rate').checked);
   if (!multi()) ST.settings.cur = 'EUR';
   applyTheme();
-  await sv();
+  if(!await sv())return;
   closeSheet();
   render();
   ntf('ذخیره شد');

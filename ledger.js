@@ -11,7 +11,7 @@
 //   • Revaluation is never income.
 // All internal months are 0-based.
 // ============================================================
-const APP_VERSION = 'v3.6.0';
+const APP_VERSION = 'v3.7.0';
 const FA = '۰۱۲۳۴۵۶۷۸۹';
 const MFA = ['فروردین', 'اردیبهشت', 'خرداد', 'تیر', 'مرداد', 'شهریور', 'مهر', 'آبان', 'آذر', 'دی', 'بهمن', 'اسفند'];
 const WD = ['یکشنبه', 'دوشنبه', 'سه‌شنبه', 'چهارشنبه', 'پنجشنبه', 'جمعه', 'شنبه'];
@@ -513,11 +513,34 @@ function editBridgePosition(change) {
 function bridgeDirection(b,d) {
   return !!d && ((b.kind === 'pay' && d.kind === 'buy') || (b.kind === 'recv' && d.kind === 'sell'));
 }
+// Keep the source identity and payment locally. The shared report only
+// needs the source signature, never the party, account or payment note.
+function fxStamp(b){
+  return [b.kind,b.a,b.date.y,b.date.m,b.date.d,b.rev||0].join('|');
+}
+function linkedPayment(id,state=ST){
+  const link=state.fxLinks?.[id];
+  const d=link&&byId(state.deals,link.deal);
+  const p=d&&byId(d.pays,link.payment);
+  return p?{d,p}:null;
+}
+function reopenDetachedPayments(state=ST){
+  for(const [id,link] of Object.entries(state.fxLinks||{})){
+    if(!state.bridgeDone[id]||!link.payment)continue;
+    const match=linkedPayment(id,state);
+    if(match&&bridgeDirection(link.source,match.d)&&match.p.amount===link.amount&&
+        cmpD(match.p.date,link.date)===0)continue;
+    delete state.bridgeDone[id];
+    if(state.fxCleanup)delete state.fxCleanup[id];
+    if(!state.bridge.some(x=>x.id===id))state.bridge.push({...link.source,review:true});
+  }
+}
 function matchingPayments(b,dealId) {
   const matches = [], day = dayNum(b.date);
   for (const d of ST.deals) {
     if (!bridgeDirection(b,d) || (dealId && d.id !== dealId)) continue;
     for (const p of d.pays || []) {
+      if(Object.entries(ST.fxLinks||{}).some(([id,x])=>id!==b.id&&x.payment===p.id&&x.deal===d.id))continue;
       if (Math.abs(p.amount-b.a)<=1 && Math.abs(dayNum(p.date)-day)<=2) matches.push({d,p});
     }
   }
@@ -528,7 +551,16 @@ function settlementReceipt() {
   for (const [id,state] of Object.entries(ST.bridgeDone)) {
     if (state) (state === 'ignored' ? ignored : settled).push(id);
   }
-  return { settled, ignored, waiting: ST.bridge.map(b => b.id) };
+  const result={settled,ignored,waiting:ST.bridge.map(b=>b.id)};
+  const stamps=[];
+  for(const id of [...settled,...ignored]){
+    const source=ST.fxLinks?.[id]?.source;
+    if(source)stamps.push([id,fxStamp(source)]);
+  }
+  if(stamps.length)result.stamps=stamps;
+  const review=ST.bridge.filter(b=>b.review).map(b=>b.id);
+  if(review.length)result.review=review;
+  return result;
 }
 
 // ---------------- Reports & Export ----------------
