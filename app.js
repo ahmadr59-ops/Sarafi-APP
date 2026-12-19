@@ -151,6 +151,7 @@ function vHome() {
   ${rateCard(c)}
   ${marketWatchCard()}
   </div><div>
+  <button class="note" type="button" id="fx-attention" onclick="openGhSheet()" ${bridgeOn()&&fxIssue?'':'hidden'}>${esc(fxIssue)}</button>
   ${ST.bridge.length ? `<h3 class="sec">پرداخت‌های ارسالی از «سرمایه»</h3><div class="list">${ST.bridge.map(b => `<button class="row tap" onclick="openSfBridge('${b.id}')"><span class="ri r-up">${svg(b.kind === 'pay' ? 'out' : 'in')}</span><div class="rb"><b>${b.kind === 'pay' ? 'پرداخت' : 'دریافت'} ${mask(nf(b.a) + ' تومان')}</b><small>${esc(b.bank || '')}${b.acc ? ' · ' + esc(b.acc) : ''} · ${fmtD(b.date)} — ${(m => m ? `<b style="color:var(--ok)">✓ ظاهراً در معاملهٔ «${esc(m.d.party || 'بدون نام')}» ثبت شده</b>` : 'لمس کنید تا به معامله وصل شود')(bridgeMatch(b))}</small></div></button>`).join('')}</div>` : ''}
   <h3 class="sec">کارهای من</h3><div class="list">${rows.length ? rows.join('') : `<div class="row"><span class="ri r-ok">${svg('ok')}</span><div class="rb"><b>کاری باقی نمانده است</b></div></div>`}</div>
   <h3 class="sec">معاملات باز</h3>${open.length ? `<div class="list">${open.map(d => dealRow(d, getV(d.cur))).join('')}</div>` : '<p class="dim">معاملهٔ بازی ندارید.</p>'}
@@ -287,11 +288,11 @@ async function saveDeal(id) {
       if (b) {
         addPay(nd.id, { date: b.date, amount: b.a, ref: [b.bank, b.acc].filter(Boolean).join(' · ') });
         ST.bridge = ST.bridge.filter(z => z.id !== bid);
-        ST.bridgeDone[bid] = 1;
+        queueFxReceipt(b,1);
       }
     }, b ? 'معامله ثبت شد و پرداخت به آن وصل شد' : 'معامله ثبت شد');
     window._bid = '';
-    if (ok && b) sfInboxRemove(bid,b).catch(() => {});
+    if (ok && b) scheduleFxSync();
     if (nd) openDealView(nd.id);
   }
 }
@@ -400,20 +401,20 @@ async function sfAssign(id, dealId) {
   const ok = await commit(() => {
     addPay(dealId, { date: b.date, amount: b.a, ref: [b.bank, b.acc].filter(Boolean).join(' · ') });
     ST.bridge = ST.bridge.filter(x => x.id !== id);
-    ST.bridgeDone[id] = 1;
+    queueFxReceipt(b,1);
   }, 'به معامله وصل شد');
-  if (ok) sfInboxRemove(id,b).catch(() => {});
+  if (ok) scheduleFxSync();
 }
 async function sfDone(id,dealId,paymentId) {
   const b = ST.bridge.find(x => x.id === id);
   if (!b || !matchingPayments(b,dealId).some(m=>m.p.id===paymentId)) return;
-  const ok = await commit(() => { ST.bridge = ST.bridge.filter(x => x.id !== id); ST.bridgeDone[id] = 1; }, 'بسته شد — پرداخت قبلاً در معامله ثبت شده بود');
-  if (ok) sfInboxRemove(id,b).catch(() => {});
+  const ok = await commit(() => { ST.bridge = ST.bridge.filter(x => x.id !== id); queueFxReceipt(b,1); }, 'بسته شد — پرداخت قبلاً در معامله ثبت شده بود');
+  if (ok) scheduleFxSync();
 }
 async function sfIgnore(id) {
   const b=ST.bridge.find(x=>x.id===id);if(!b)return;
-  const ok = await commit(() => { ST.bridge = ST.bridge.filter(x => x.id !== id); ST.bridgeDone[id] = 'ignored'; }, 'نادیده گرفته شد');
-  if (ok) sfInboxRemove(id,b).catch(() => {});
+  const ok = await commit(() => { ST.bridge = ST.bridge.filter(x => x.id !== id); queueFxReceipt(b,'ignored'); }, 'نادیده گرفته شد');
+  if (ok) scheduleFxSync();
 }
 
 // ---------------- Today's Rate ----------------
@@ -757,7 +758,7 @@ function bridgeCard() {
     ${line('تومانی که هنوز طلبکارم', p.owedToMe, '+ ')}
     ${line('تومانِ دریافتی برای ارزِ هنوز تحویل‌نشده', p.receivedEarly, '− ')}
     <div style="display:flex;justify-content:space-between;border-top:1px solid var(--line);margin-top:6px;padding-top:6px"><span>= حساب «ارز» در سرمایه</span><b>${nf(p.target)}</b></div>
-    <small class="dim">${!bridgeOn() ? 'تبادل با سرمایه از این دستگاه خاموش است.' : localStorage.getItem('sarafi_bridge_invalid')?'گزارش جدید ارسال نشد. تاریخ و بهای خرج‌ها و وضعیت تطبیق را بررسی کنید.': pub ? 'آخرین ارسال تأییدشده به صندوق · '+new Date(pub.at).toLocaleString('fa-IR')+' · دریافت در سرمایه جداگانه بررسی می‌شود.' : 'ارسال به صندوق هنوز تأیید نشده است.'}</small></div>`;
+    <small class="dim">${!bridgeOn() ? 'تبادل با سرمایه از این دستگاه خاموش است.' : fxIssue ? esc(fxIssue) : localStorage.getItem('sarafi_bridge_invalid')?'گزارش جدید ارسال نشد. تاریخ و بهای خرج‌ها و وضعیت تطبیق را بررسی کنید.': pub ? 'آخرین ارسال تأییدشده به صندوق · '+new Date(pub.at).toLocaleString('fa-IR')+' · دریافت در سرمایه جداگانه بررسی می‌شود.' : 'ارسال به صندوق هنوز تأیید نشده است.'}</small></div>`;
 }
 
 // ---------------- Report & CSV Export ----------------
@@ -837,7 +838,7 @@ function openSettings() {
   <div class="divider"></div><h3 class="sec m0">امنیت و قفل برنامه</h3><p class="dim">${pinEnabled() ? 'فعال — تنظیمات جدید GitHub با کلید قفل محافظت می‌شوند' : 'غیرفعال — برای محافظت از دسترسی و رمزنگاری توکن، رمز بگذارید'}</p>
   ${pinEnabled() ? `<div class="acts"><button class="btn" onclick="lockNow()">قفل سریع</button><button class="btn" onclick="openPinSheet()">تغییر / حذف رمز</button></div>` : `<button class="btn" onclick="openPinSheet()">تنظیم رمز ورود</button>`}
   <div class="divider"></div><h3 class="sec m0">پشتیبان GitHub</h3><p class="dim" id="gh-status">${esc(ghStatusText())}</p><button class="btn" onclick="openGhSheet()">تنظیم پشتیبان GitHub</button>
-  <div class="divider"></div><h3 class="sec m0">اتصال به «سرمایه»</h3><p class="dim">${!bridgeOn() ? 'برای تبادل، گزینهٔ ارتباط با سرمایه و کد اتصال را در تنظیمات پشتیبان GitHub بررسی کنید.' : bridgeReady() ? 'فعال — ارزش خالص ارز برای حساب «ارز» و خرج‌های ارزی به‌عنوان هزینه به سرمایه ارسال می‌شود' : 'منتظر ثبت موجودی اولیه یا اولین معاملهٔ تأییدشده'}</p>
+  <div class="divider"></div><h3 class="sec m0">اتصال به «سرمایه»</h3><p class="dim">${!bridgeOn() ? 'برای تبادل، گزینهٔ ارتباط با سرمایه و کد اتصال را در تنظیمات پشتیبان GitHub بررسی کنید.' : fxIssue ? esc(fxIssue) : bridgeReady() ? 'فعال — ارزش خالص ارز برای حساب «ارز» و خرج‌های ارزی به‌عنوان هزینه به سرمایه ارسال می‌شود' : 'منتظر ثبت موجودی اولیه یا اولین معاملهٔ تأییدشده'}</p>
   <div class="divider"></div><h3 class="sec m0">فایل پشتیبان</h3><div class="acts"><button class="btn" onclick="doBackup()">تهیهٔ فایل پشتیبان</button>
   <label class="btn" style="position:relative">بازیابی از فایل<input type="file" accept=".json,application/json" onchange="restoreFile(this)" style="position:absolute;inset:0;opacity:0"></label></div>
   <p class="credit" dir="ltr">Creator : Ahmad Rezazadeh</p>`);
@@ -871,14 +872,17 @@ async function boot() {
     render();
     setTimeout(() => { if (!__appLocked && typeof fetchMarketRates === 'function') fetchMarketRates(false); }, 1200);
     setTimeout(() => { if (backupOn() && (Date.now() - (+localStorage.getItem(GH_LAST) || 0)) > 6 * 3600e3) ghBackup(true); }, 6000);
-    setTimeout(() => { if (bridgeOn()) { fetchSfInbox(); publishStatus().catch(() => {}); } }, 3000);
+    scheduleFxSync();
   }
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible' && !__appLocked) {
       if (typeof fetchMarketRates === 'function') fetchMarketRates(false);
-      if (bridgeOn()) fetchSfInbox();
+      scheduleFxSync();
     }
   });
+  window.addEventListener('online',scheduleFxSync);
+  window.addEventListener('pageshow',scheduleFxSync);
+  setInterval(()=>{if(!document.hidden)scheduleFxSync();},300000);
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
 }
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeSheet(); });

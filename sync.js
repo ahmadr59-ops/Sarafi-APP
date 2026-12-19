@@ -33,7 +33,35 @@ async function dbSet(k, v) {
   });
 }
 
+// This tab must never borrow another tab's newer write permission.
+function readFxBase(){
+  try { return JSON.parse(localStorage.getItem('sarafi_pub') || 'null'); } catch { return null; }
+}
+let fxBase = readFxBase(), fxIssue = '';
+function forgetFxBase(){
+  fxBase=null; fxIssue='';
+  localStorage.removeItem('sarafi_pub');
+}
+function rememberFx(ctx,sha,st){
+  assertCurrent(ctx);
+  const next={ref:ctx.link.ref,dest:ctx.link.dest,sha,revision:st.revision,at:st.at,target:st.target};
+  localStorage.setItem('sarafi_pub',JSON.stringify(next));
+  fxBase=next;
+  localStorage.removeItem('sarafi_bridge_invalid');
+  fxNotice('');
+}
+function fxNotice(message){
+  fxIssue=message;
+  if(typeof $==='function'){
+    for(const id of ['fx-alert','fx-attention']){
+      const status=$(id);
+      if(status){status.textContent=message;status.hidden=!message;}
+    }
+  }
+  return false;
+}
 async function loadState() {
+  fxBase=readFxBase();
   let raw = null;
   try { raw = await dbGet('state'); } catch (e) { try { raw = JSON.parse(localStorage.getItem('sarafi_state') || 'null'); } catch (_) {} }
   // Keep untouched copies before one-time major upgrades
@@ -110,7 +138,9 @@ function restoreCandidate(d){
     (d.settings!=null&&!obj(d.settings))||(d.bridgeDone!=null&&!obj(d.bridgeDone))||
     arrays.some(k=>(Object.hasOwn(d,k)||d.v===3)&&(!Array.isArray(d[k])||!d[k].every(obj))))
     throw Error('ساختار نسخهٔ پشتیبان معتبر نیست.');
-  return normalize(d);
+  const ledger=normalize(d);
+  delete ledger.fxCleanup; // a backup cannot authorize remote inbox removal
+  return ledger;
 }
 async function replaceLedger(next,backupKey,valid){
   const queue=saveQueue,owner=ST;
@@ -123,6 +153,7 @@ async function replaceLedger(next,backupKey,valid){
   if(ghRawCfg().owner){
     localStorage.setItem(GH_CONFLICT,'1');localStorage.removeItem(GH_SHA);
   }
+  forgetFxBase();
   await dbSet('state',next);
   if(owner!==ST||queue!==saveQueue)throw Error('دفتر در حین بازیابی تغییر کرد.');
   ST=next;UNDO=null;
@@ -183,6 +214,7 @@ function stopGh() {
   __ghSecretCache = null;
 }
 function clearTracking(){
+  forgetFxBase();
   for (const k of [GH_SHA, GH_CONFLICT, GH_LAST, 'sarafi_pub','sarafi_bridge_invalid','sarafi_backup_failed']) localStorage.removeItem(k);
 }
 async function persistGhCfg(c, current = () => true) {
@@ -309,7 +341,7 @@ async function unlockApp() {
     setTimeout(() => { if (!__appLocked && typeof fetchMarketRates === 'function') fetchMarketRates(false); }, 1200);
     if (ghOn()) {
       setTimeout(() => { if (!__appLocked && backupOn() && (Date.now() - (+localStorage.getItem(GH_LAST) || 0)) > 6 * 3600e3) ghBackup(true); }, 6000);
-      setTimeout(() => { if (!__appLocked && bridgeOn()) { fetchSfInbox(); publishStatus().catch(() => {}); } }, 3000);
+      scheduleFxSync();
     }
   } catch (e) {
     if (errEl) { errEl.textContent = 'خطا در بررسی رمز'; errEl.style.display = 'block'; }
@@ -670,35 +702,97 @@ function publishStatus() {
     ctx.valid=()=>ST===owner&&queue===saveQueue;
     const { sha, data: prev } = await ghFileRead(ctx,'sarafi-status.json');
     if (ST!==owner || queue!==saveQueue || !bridgeOn() || __appLocked) return false;
-    // Never retry a stale snapshot over another writer's newer confirmation.
-    if (sha && (!prev || !Number.isSafeInteger(prev.at))) return false;
-    if (prev?.at) {
-      let last;
-      try { last = JSON.parse(localStorage.getItem('sarafi_pub') || 'null'); } catch {}
-      const ours = last?.at === prev.at;
-      if (!ours && (prev.at >= st.at || prev.phase === 'cleared' ||
-          (st.phase !== 'active' && prev.target !== 0))) return false;
-      const known = new Set([...st.receipts.settled, ...st.receipts.ignored]);
-      if (ours) st.receipts.waiting.forEach(id => known.add(id)); // explicit undo
-      if (prev.receipts && [...prev.receipts.settled, ...prev.receipts.ignored].some(id => !known.has(id))) return false;
-      st.at = Math.max(st.at, prev.at + 1);
+    assertCurrent(ctx);
+    // A later wall clock is not evidence of a later ledger. Only the exact
+    // encrypted version this device acknowledged may be replaced (Git CAS).
+    const conflict=()=>fxNotice('گزارش متفاوت است. دفتر صرافی دو دستگاه را بررسی کنید.');
+    const base=fxBase, link=ctx.link;
+    if(!link)return false;
+    if(!sha && (base?.ref===link.ref && base.dest===link.dest || base?.at&&!base.ref))
+      return fxNotice('گزارش قبلی پیدا نشد. اتصال را بررسی کنید.');
+    if(sha){
+      if(!prev?.at||base?.ref===link.ref&&base.dest===link.dest&&base.revision>prev.revision)return conflict();
+      const ours=base?.ref===link.ref && base.dest===link.dest && base.sha===sha &&
+        base.revision===prev.revision && base.at===prev.at;
+      const same=Object.keys(st).every(k=>k==='at'||JSON.stringify(st[k])===JSON.stringify(prev[k]));
+      // A matching report can bootstrap a migrated device or recover a lost PUT reply.
+      if(same && (!ours || Date.now()-prev.at<12*3600000)){
+        rememberFx(ctx,sha,prev);
+        return true;
+      }
+      if(!ours)return conflict();
+      const known=new Set([...st.receipts.settled,...st.receipts.ignored,...st.receipts.waiting]);
+      if(prev.receipts && [...prev.receipts.settled,...prev.receipts.ignored].some(id=>!known.has(id)))
+        return fxNotice('وضعیت پرداخت‌های قبلی را بررسی کنید.');
+      st.at=Math.max(st.at,prev.at+1);
     }
     st.revision = Math.max(st.at,(Number.isSafeInteger(prev?.revision)?prev.revision:0)+1);
     if(!validStatus(st)){
       localStorage.setItem('sarafi_bridge_invalid','1');
-      return false;
+      return fxNotice('تاریخ و بهای خرج‌های ارزی را بررسی کنید.');
     }
     const p = await ghFileWrite(ctx,'sarafi-status.json', st, 'وضعیت صرافی', sha);
     if (p.ok) {
-      localStorage.removeItem('sarafi_bridge_invalid');
-      try { localStorage.setItem('sarafi_pub', JSON.stringify({ at: st.at, target: st.target })); } catch (e) {}
+      rememberFx(ctx,p.json().content.sha,st);
       if (typeof TAB !== 'undefined' && TAB === 'vault') render();
       return true;
     }
-    return false;
+    return fxNotice('گزارش تأیید نشد. اتصال و نسخهٔ دفتر را بررسی کنید.');
   });
 }
-function schedulePublish() { if (!bridgeOn() || __appLocked) return; clearTimeout(pubTimer); pubTimer = setTimeout(() => publishStatus().catch(() => {}), 20000); }
+let fxRunning=false,fxAgain=false;
+function scheduleFxSync(){
+  if(__appLocked||!bridgeOn())return;
+  clearTimeout(pubTimer);
+  pubTimer=setTimeout(syncFx,1200);
+}
+function schedulePublish(){ scheduleFxSync(); }
+async function syncFx(){
+  if(__appLocked||!bridgeOn()||document.hidden||navigator.onLine===false)return;
+  if(fxRunning){fxAgain=true;return;}
+  fxRunning=true;
+  const ctx=ghContext();
+  try{
+    await saveQueue;
+    assertCurrent(ctx);
+    await fetchSfInbox(true);
+    assertCurrent(ctx);
+    if(bridgeReady()){
+      if(await publishStatus()){
+        assertCurrent(ctx);
+        await retireFxReceipts(ctx);
+      }
+    }else fxNotice('');
+  }catch{
+    if(!__appLocked&&ctx.generation===ghGeneration)
+      fxNotice('ارتباط با سرمایه برقرار نشد. دوباره تلاش می‌کنیم.');
+  }finally{
+    fxRunning=false;
+    if(fxAgain){fxAgain=false;scheduleFxSync();}
+  }
+}
+// Save the original identity with the accounting edit. Reconnects retry
+// cleanup only after the publication is confirmed, including after restart.
+function queueFxReceipt(item,result){
+  ST.bridgeDone[item.id]=result;
+  if(!bridgeOn()||item.acc||item.bank)return;
+  const dest=ghDest(ghCfg()),ref=FxChannel.active(dest);
+  (ST.fxCleanup??={})[item.id]={dest,ref,item};
+}
+async function retireFxReceipts(ctx){
+  const dest=ghDest(ctx.cfg),ref=FxChannel.active(dest);
+  const pending=Object.entries(ST.fxCleanup||{});
+  let changed=false;
+  for(const [id,row] of pending){
+    assertCurrent(ctx);
+    if(!row||row.dest!==dest||row.ref!==ref||row.item?.id!==id||!ST.bridgeDone[id])continue;
+    if(ref!==FxChannel.active(dest))return;
+    if(!await sfInboxRemove(id,row.item))continue;
+    assertCurrent(ctx);
+    if(ST.fxCleanup?.[id]===row){delete ST.fxCleanup[id];changed=true;}
+  }
+  if(changed)await sv(true);
+}
 function ghSchedule() {
   if (!backupOn()) return;
   clearTimeout(ghTimer);ghTimer=setTimeout(()=>ghBackup(true),15000);
@@ -716,14 +810,16 @@ function fxControls(){
  const ready=bridgeOn();
  return `<section class="list" id="fx-panel">
  <h3>ارتباط رمزدار با سرمایه</h3>
- <p class="dim">${ready?'کلید روی این دستگاه فعال است. پس از تطبیق، نتیجه را در سرمایه بررسی کنید.':'یک کد بسازید و در سرمایه، بیشتر ← صرافی وارد کنید. کد مانند رمز است. آن را خصوصی نگه دارید.'}</p>
+ <p class="dim">${ready?'تبادل خودکار با سرمایه فعال است.':'یک کد بسازید و در سرمایه، بیشتر ← صرافی وارد کنید. کد مانند رمز است. آن را خصوصی نگه دارید.'}</p>
+ <p id="fx-alert" role="status" ${fxIssue?'':'hidden'}>${esc(fxIssue)}</p>
+ ${ready?'<details><summary>تنظیمات پیشرفته و بررسی اتصال</summary>':''}
  <button class="btn" onclick="fxStart(this)">${ready?'ساخت کد جایگزین':'ساخت کد اتصال'}</button>
  <div id="fx-out" hidden><input readonly type="password" dir="ltr" id="fx-code" autocomplete="off" aria-label="کد محرمانهٔ صرافی">
  <button class="btn" onclick="fxCopy()">کپی کد اتصال</button></div>
  <details><summary>استفاده از کد قبلی روی این دستگاه</summary>
  <input id="fx-in" type="password" dir="ltr" autocomplete="off" autocapitalize="off" placeholder="FX1-…">
  <button class="btn" onclick="fxStart(this,true)">بررسی و اتصال</button></details>
- ${ready?'<button class="btn" onclick="fxRefresh(this)">دریافت و ارسال وضعیت</button><details><summary>انتقال از نسخهٔ قبلی</summary><p class="dim">فقط ردیف‌های باقی‌ماندهٔ صندوق قدیمی خوانده می‌شوند. فایل قدیمی و تاریخچهٔ آن روی مخزن می‌ماند.</p><button class="btn" onclick="fxRefresh(this,true)">خواندن صندوق قدیمی</button></details><button class="btn" onclick="fxForget()">حذف کلید این دستگاه</button>':''}
+ ${ready?'<button class="btn" onclick="fxRefresh(this)">بررسی دوباره</button><details><summary>انتقال از نسخهٔ قبلی</summary><p class="dim">فقط ردیف‌های باقی‌ماندهٔ صندوق قدیمی خوانده می‌شوند. فایل قدیمی و تاریخچهٔ آن روی مخزن می‌ماند.</p><button class="btn" onclick="fxRefresh(this,true)">خواندن صندوق قدیمی</button></details><button class="btn" onclick="fxForget()">حذف کلید این دستگاه</button></details>':''}
  <p class="dim" role="status" id="fx-note"></p></section>`;
 }
 async function fxCopy(){
@@ -733,7 +829,7 @@ async function fxCopy(){
 }
 function fxForget(){
  if(!confirm('تبادل در این دستگاه متوقف می‌شود. کلید و فایل‌های دستگاه‌های دیگر باقی می‌مانند. ادامه؟'))return;
- FxChannel.forget(ghDest(ghCfg()));localStorage.removeItem('sarafi_pub');openGhSheet();
+ FxChannel.forget(ghDest(ghCfg()));forgetFxBase();openGhSheet();
 }
 async function fxStart(btn,recover=false){
  const panel=$('fx-panel'),note=$('fx-note');
@@ -755,9 +851,9 @@ async function fxStart(btn,recover=false){
    if(!read.ok||(await FxChannel.open(l,'proof',read.json())).purpose!=='pair')throw Error();
    assertCurrent(ctx);
    await FxChannel.bind(l,()=>{assertCurrent(ctx);return true;});
-   localStorage.removeItem('sarafi_pub');
+   forgetFxBase();scheduleFxSync();
    openGhSheet();
-   if(!recover){$('fx-out').hidden=false;$('fx-code').value=code;}
+   if(!recover){const advanced=$('fx-out').closest('details');if(advanced)advanced.open=true;$('fx-out').hidden=false;$('fx-code').value=code;}
    $('fx-note').textContent=recover?'کلید بررسی و ذخیره شد.':'کد فقط در این صفحه در دسترس است. قبل از بستن، آن را کپی کنید.';
  }catch{note.textContent='اتصال تأیید نشد. مخزن خصوصی، مجوز، کد و اینترنت را بررسی کنید.';}
  finally{delete panel.dataset.pending;btn.disabled=false;}
@@ -767,6 +863,7 @@ async function fxRefresh(btn,legacy=false){
  try{
    const count=await fetchSfInbox(true,legacy);
    const sent=!legacy&&await publishStatus();
+   if(sent)scheduleFxSync();
    n.textContent='ردیف جدید '+toFa(count)+(legacy?' · صندوق قدیمی تغییر نکرد.':sent?' · ارسال وضعیت تأیید شد.':' · ارسال وضعیت تأیید نشد. موجودی، هزینه‌ها و اتصال را بررسی کنید.');
  }catch{n.textContent='تبادل تأیید نشد. اینترنت، کد و مخزن خصوصی را بررسی کنید.';}
  finally{btn.disabled=false;}
@@ -823,6 +920,7 @@ async function saveGh(activate=false) {
     if(!activate){feedback.textContent='خصوصی بودن مخزن تأیید شد. مجوز نوشتن بررسی نشد و تنظیمات تغییری نکرد.';return true;}
     await persistGhCfg(cfg,ctx.valid);
     if(!same||!old.approved)clearTracking();
+    scheduleFxSync();
     openGhSheet(cfg.pass?'تنظیمات ذخیره شد. برای بررسی اولین ارسال، پشتیبان رمزدار را بزنید.':'تنظیمات ذخیره شد. ارسال پشتیبان تا تعیین رمز غیرفعال است.');
     return true;
   }catch(e){
