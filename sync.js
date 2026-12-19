@@ -1097,68 +1097,102 @@ function marketFeedUrls() {
   return isLocal ? [{ url: './rates.json' }, ...remote] : [...remote, { url: './rates.json' }];
 }
 
+const IRAN_MARKET_URL = 'https://raw.githubusercontent.com/iran-market/iran-market.github.io/main/data/latest.json';
+let marketNotice = '';
+async function getMarketDocument(src, parse) {
+  const ctrl = new AbortController();
+  const tm = setTimeout(()=>ctrl.abort(), 7000);
+  try {
+    const response = await fetch(src.url, {cache:'no-store', credentials:'omit', referrerPolicy:'no-referrer',
+      redirect:'error', headers:src.headers || {}, signal:ctrl.signal});
+    if (!response.ok || Number(response.headers.get('content-length')) > 3000000) return null;
+    const body = await response.text();
+    return body.length <= 3000000 ? parse(JSON.parse(body)) : null;
+  } catch { return null; }
+  finally { clearTimeout(tm); }
+}
+function marketComplete(feed) {
+  return Object.keys(MARKET_SPECS).every(k=>feed?.rates?.[k] &&
+    freshMarketItem(feed,feed.rates[k]) && validMarketValue(k,feed.rates[k]));
+}
+async function collectMarket(manual,cached) {
+  const [first,...others] = marketFeedUrls();
+  const secondary = () => getMarketDocument({url:IRAN_MARKET_URL},readIranMarket);
+  const started = manual ? secondary() : null;
+  const primary = await getMarketDocument(first,readMarketBoard);
+  const complete = primary && Object.keys(primary.rates).length === 6;
+  const checkBackup = manual || !complete || Date.now()-primary.observed > 1800000;
+  const [backup,...mirrors] = await Promise.all([
+    started || (checkBackup ? secondary() : null),
+    ...(complete ? [] : others.map(src=>getMarketDocument(src,readMarketBoard)))
+  ]);
+  const boards = [primary,...mirrors].filter(Boolean);
+  const sources = [...boards,backup].filter(Boolean);
+  const observed = Math.max(0,...sources.map(s=>s.observed));
+  const rates = selectMarketRates(boards,backup,marketCache() || cached);
+  const updatedMs = Math.max(0,...Object.values(rates).map(q=>q.fetchedMs));
+  const gotQuotes = sources.some(s=>Object.keys(s.rates).length);
+  if (!observed) marketNotice = navigator.onLine === false ? 'اینترنت قطع است. آخرین اطلاعات ذخیره‌شده حفظ شد.' :
+    'دریافت قیمت معتبر از منابع بازار ممکن نشد. اتصال را بررسی کنید.';
+  else if (!gotQuotes) marketNotice = !marketToday(observed) ?
+    'تاریخ قیمت دریافتی قدیمی است. نرخ معتبر امروز دریافت نشد.' : 'منابع نرخ مستقیم و معتبر برای امروز نداشتند.';
+  else if (Object.keys(rates).length < 6) marketNotice = 'برای بعضی موارد نرخ معتبر امروز در دسترس نیست.';
+  else marketNotice = '';
+  const stored = {v:3, rates, updatedMs, observed:observed || cached?.observed || cached?.updatedMs || 0,
+    _fetchedAt:gotQuotes ? Date.now() : 0};
+  try { localStorage.setItem(MARKET_KEY,JSON.stringify(stored)); }
+  catch { marketNotice = 'ذخیرهٔ تابلو ممکن نشد. فضای دستگاه را بررسی کنید.'; }
+  return stored;
+}
 async function fetchMarketRates(manual) {
-  if (marketBusy || __appLocked) return null;
-  if (!manual) {
-    const cached = marketCache();
-    if (cached && cached._fetchedAt && (Date.now() - cached._fetchedAt) < 30 * 60e3) {
-      if (ST.settings.autoRate !== false) {
-        const res = applyAutoRates(cached, { force: false });
-        if (res.applied.length) { await sv(); render(); }
-      }
-      return cached;
-    }
+  if (__appLocked || restoring) return null;
+  if (marketBusy) {
+    if (manual) ntf('دریافت قیمت‌ها در جریان است.');
+    return null;
   }
+  const owner = ST, cached = marketCache();
+  const age = Date.now() - (cached?._fetchedAt || 0);
+  const reuse = !manual && cached?.v === 3 && marketComplete(cached) && age >= 0 && age < 1800000;
   marketBusy = true;
   try {
-    let feed = null;
-    for (const src of marketFeedUrls()) {
-      const ctrl = new AbortController();
-      const tm = setTimeout(() => ctrl.abort(), 8000);
-      try {
-        const r = await fetch(src.url, { cache: 'no-store', headers: src.headers || {}, signal: ctrl.signal });
-        if (!r.ok) continue;
-        const d = await r.json();
-        if (d && d.rates && typeof d.rates === 'object') { feed = d; break; }
-      } catch (e) {
-        continue;
-      } finally {
-        clearTimeout(tm);
-      }
-    }
-    if (!feed) {
-      if (manual) ntf('دریافت نرخ بازار انجام نشد؛ اتصال اینترنت را بررسی کنید');
-      return null;
-    }
-    const stored = { ...feed, _fetchedAt: Date.now() };
-    try { localStorage.setItem(MARKET_KEY, JSON.stringify(stored)); } catch (e) {}
-
-    if (ST.settings.autoRate !== false || manual) {
-      const res = applyAutoRates(stored, { force: false });
-      if (manual && res.skippedGuard.length) {
-        const msg = res.skippedGuard.map(g => `${CUR[g.cur].n}: ${nf(g.rate)} در مقابل ${nf(g.prev)}`).join('\n');
-        if (confirm(`نرخ دریافتی بیش از ۱۵٪ با آخرین نرخ ثبت‌شده تفاوت دارد:\n${msg}\n\nبا این حال اعمال شود؟`)) {
-          const forced = applyAutoRates(stored, { force: true });
-          forced.applied.forEach(c => { if (!res.applied.includes(c)) res.applied.push(c); });
+    if (manual) ntf('در حال بررسی قیمت‌ها…');
+    const stored = reuse ? cached : await collectMarket(manual,cached);
+    if (__appLocked || restoring || owner !== ST) return null;
+    let message = '';
+    if (stored._fetchedAt && (manual || ST.settings.autoRate !== false)) {
+      if (editing || writeBlocked) message = 'ثبت نرخ در دفتر فعلاً ممکن نیست.';
+      else {
+        const before = JSON.stringify(ST.rates);
+        const res = applyAutoRates(stored);
+        if (manual && res.skippedGuard.length) {
+          const msg = res.skippedGuard.map(g => `${CUR[g.cur].n}: ${nf(g.rate)} در مقابل ${nf(g.prev)}`).join('\n');
+          if (confirm(`نرخ دریافتی بیش از ۱۵٪ با آخرین نرخ ثبت‌شده تفاوت دارد:\n${msg}\n\nبا این حال اعمال شود؟`)) {
+            res.applied.push(...applyAutoRates(stored, {force:true}).applied);
+          } else message = 'نرخ دارای اختلاف بیش از ۱۵٪ ثبت نشد.';
+        }
+        if (res.applied.length) {
+          const saved = sv(), pending = saveQueue;
+          if (!await saved) {
+            if (owner === ST && pending === saveQueue) ST.rates = JSON.parse(before);
+            message = 'ذخیرهٔ نرخ در دفتر تأیید نشد.';
+          }
+        }
+        if (!message && manual) {
+          const c = CV();
+          if (res.skippedManual.includes(c)) message = 'نرخ دستی امروز حفظ شد.';
+          else if (res.applied.includes(c)) message = 'نرخ ' + CUR[c].n + ' به‌روز شد.';
+          else if (stored.rates[c]) message = 'نرخ جدیدتری برای ' + CUR[c].n + ' موجود نیست.';
+          else message = 'نرخ معتبر امروز برای ' + CUR[c].n + ' موجود نیست.';
         }
       }
-      if (res.applied.length > 0) {
-        await sv();
-        render();
-        if (manual) ntf('نرخ‌های بازار و ارز به‌روز شد');
-      } else {
-        render();
-        if (manual) {
-          if (res.skippedManual.length) ntf('تابلوی بازار به‌روز شد (نرخ دستی امروز حفظ شد)');
-          else ntf('تابلو بررسی شد. نرخ ارزی تازه‌ای در دفتر ثبت نشد.');
-        }
-      }
-    } else {
+    }
+    if (__appLocked || restoring || owner !== ST) return null;
+    if (TAB === 'home' || manual) {
+      const typed = val('hr_v');
       render();
-      if (manual) ntf('تابلوی قیمت بازار به‌روز شد');
+      if (typed && $('hr_v')) $('hr_v').value = typed;
     }
+    if (manual) ntf(marketNotice || message);
     return stored;
-  } finally {
-    marketBusy = false;
-  }
+  } finally { marketBusy = false; }
 }

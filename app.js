@@ -461,8 +461,15 @@ async function sfIgnore(id) {
 }
 
 // ---------------- Today's Rate ----------------
+function marketStamp(at, withDate=false) {
+  if (!marketTimeValid(at)) return '';
+  const options = {timeZone:'Asia/Tehran', hour:'2-digit', minute:'2-digit', hourCycle:'h23'};
+  if (withDate) Object.assign(options,{year:'numeric', month:'2-digit', day:'2-digit'});
+  return new Intl.DateTimeFormat('fa-IR-u-ca-persian', options).format(at);
+}
 function rateAge(r) {
   if (!r) return '';
+  if (r.auto && marketTimeValid(r.at)) return marketStamp(r.at,true) + ' تهران';
   const dd = dayNum(today()) - dayNum(r.date);
   if (dd <= 0) {
     const h = r.at ? new Date(r.at) : null;
@@ -472,31 +479,38 @@ function rateAge(r) {
 }
 function rateCard(c) {
   const r = lastRate(c);
-  const stale = !r || dayNum(today()) - dayNum(r.date) >= 1;
-  const autoTag = r && r.auto ? `<span class="chip" style="margin-inline-start:6px">خودکار${r.source ? ' · ' + esc(r.source) : ''}</span>` : '';
+  const stale = !r || (r.auto ? !marketToday(r.at) : dayNum(today()) - dayNum(r.date) >= 1);
+  const autoTag = r && r.auto ? `<span class="chip" style="margin-inline-start:6px">خودکار${r.fallback ? ' · پشتیبان' : ''}${r.source ? ' · ' + esc(r.source) : ''}</span>` : '';
   return `<section class="ratebox${stale ? ' stale' : ''}">
-    <div class="rb-top"><div style="display:flex;justify-content:space-between;align-items:center;width:100%;gap:8px"><small style="flex-basis:auto">نرخ روز ${CUR[c].n} (تومان)${autoTag}</small><button class="mini" onclick="fetchMarketRates(true)" title="بروزرسانی نرخ روز">↻ بروزرسانی</button></div><b>${r ? nf(r.rate) : '—'}</b><em>${r ? 'آخرین ثبت: ' + rateAge(r) : 'هنوز ثبت نشده'}</em></div>
+    <div class="rb-top"><div style="display:flex;justify-content:space-between;align-items:center;width:100%;gap:8px"><small style="flex-basis:auto">نرخ روز ${CUR[c].n} (تومان)${autoTag}</small><button class="mini" style="flex:none" onclick="fetchMarketRates(true)" title="بروزرسانی نرخ روز">↻ بروزرسانی</button></div><b>${r ? nf(r.rate) : '—'}</b><em>${r ? 'آخرین ثبت: ' + rateAge(r) : 'هنوز ثبت نشده'}</em></div>
     <div class="rb-in"><input id="hr_v" inputmode="numeric" placeholder="نرخ جدید (اختیاری)" autocomplete="off" oninput="fmtIn(this)" onkeydown="if(event.key==='Enter')saveHomeRate()"><button class="btn pri" onclick="saveHomeRate()">ثبت</button></div>
-    ${stale ? `<p class="rb-warn">${r ? `نرخ امروز ثبت نشده؛ ارزش و سود/زیان بر اساس نرخ ${rateAge(r)} است.` : 'برای محاسبهٔ ارزش و سود/زیان، نرخ روز را وارد کنید.'}</p>` : ''}
+    ${stale ? `<p class="rb-warn">${r ? `نرخ امروز ثبت نشده است. ارزش و سود/زیان با آخرین نرخ ثبت‌شده محاسبه می‌شود.` : 'برای محاسبهٔ ارزش و سود/زیان، نرخ روز را وارد کنید.'}</p>` : ''}
   </section>`;
 }
 function marketWatchCard() {
   const feed = typeof marketCache === 'function' ? marketCache() : null;
-  const r = feed?.rates && Object.fromEntries(Object.entries(feed.rates).filter(([,q])=>freshMarketItem(feed,q)));
+  const r = feed?.rates && Object.fromEntries(Object.entries(feed.rates).filter(([k,q])=>
+    Object.hasOwn(MARKET_SPECS,k) && freshMarketItem(feed,q) && validMarketValue(k,q)));
+  const fallback = Object.values(r || {}).some(q=>q.fallback);
+  const stamp = k => r?.[k] ? ' · ' + marketStamp(r[k].fetchedMs) + (r[k].fallback ? ' *' : '') : '';
+  const latest = feed?.updatedMs || feed?.observed;
+  const notice = marketNotice || (latest && !marketToday(latest) ? 'آخرین اطلاعات مربوط به امروز نیست. برای دریافت نرخ امروز به‌روزرسانی کنید.' :
+    r && Object.keys(r).length < 6 ? 'برای بعضی موارد نرخ معتبر امروز در دسترس نیست.' : '');
   const fmtUsd = (n, dec) => '\u2068' + toFa(Number(n).toLocaleString('en-US', { maximumFractionDigits: dec || 0 }).replace(/,/g, '٬')) + ' $\u2069';
-  const updTime = feed && feed.updatedAt ? toFa(String(feed.updatedAt).slice(11, 16)) : '';
   return `<section class="mktbox">
     <div class="mkt-hdr">
-      <h3>تابلوی بازار · زمان دریافت</h3>
-      <div class="mkt-meta">${feed && feed.jalaliText ? `<span>${esc(toFa(feed.jalaliText))}${updTime ? ' · ' + esc(updTime) : ''}</span>` : ''}<button class="mini" onclick="fetchMarketRates(true)">↻ بروزرسانی</button></div>
+      <h3>تابلوی بازار · وقت تهران</h3>
+      <div class="mkt-meta">${latest ? `<span>${marketStamp(latest,true)}</span>` : ''}<button class="mini" onclick="fetchMarketRates(true)">↻ بروزرسانی</button></div>
     </div>
-    ${r && Object.keys(r).length<6?'<p class="dim">نرخ‌های قدیمی، تقریبی یا ناموجود نمایش داده نمی‌شوند.</p>':''}
+    ${notice ? `<p class="rb-warn" role="status">${esc(notice)}</p>` : ''}
     ${r ? `<div class="mkt-grid">
-      <div class="mkt-item"><small>طلای ۱۸ عیار</small><b>${r.GOLD18 && r.GOLD18.toman ? nf(r.GOLD18.toman) + ' تومان' : '—'}</b><em>هر گرم</em></div>
-      <div class="mkt-item"><small>سکه امامی</small><b>${r.SEKE && r.SEKE.toman ? nf(r.SEKE.toman) + ' تومان' : '—'}</b><em>طرح جدید</em></div>
-      <div class="mkt-item"><small>بیت‌کوین</small><b>${r.BTC && r.BTC.usd ? fmtUsd(r.BTC.usd, 0) : '—'}</b><em>${r.BTC && r.BTC.toman ? '≈ ' + nf(r.BTC.toman) + ' تومان' : 'قیمت جهانی'}</em></div>
-      <div class="mkt-item"><small>انس جهانی طلا</small><b>${r.ONS && r.ONS.usd ? fmtUsd(r.ONS.usd, 2) : '—'}</b><em>${r.USD && r.EUR ? `دلار ${nf(r.USD.toman)} · یورو ${nf(r.EUR.toman)}` : 'بازار جهانی'}</em></div>
-    </div>` : `<p class="dim" style="margin-top:8px">نرخ‌های بازار هنوز دریافت نشده — دکمهٔ بروزرسانی را بزنید.</p>`}
+      <div class="mkt-item"><small>طلای ۱۸ عیار${stamp('GOLD18')}</small><b>${r.GOLD18 && r.GOLD18.toman ? nf(r.GOLD18.toman) + ' تومان' : '—'}</b><em>هر گرم</em></div>
+      <div class="mkt-item"><small>سکه امامی${stamp('SEKE')}</small><b>${r.SEKE && r.SEKE.toman ? nf(r.SEKE.toman) + ' تومان' : '—'}</b><em>طرح جدید</em></div>
+      <div class="mkt-item"><small>بیت‌کوین${stamp('BTC')}</small><b>${r.BTC && r.BTC.usd ? fmtUsd(r.BTC.usd, 0) : '—'}</b><em>${r.BTC && r.BTC.toman ? '≈ ' + nf(r.BTC.toman) + ' تومان' : 'قیمت جهانی'}</em></div>
+      <div class="mkt-item"><small>اونس جهانی طلا${stamp('ONS')}</small><b>${r.ONS && r.ONS.usd ? fmtUsd(r.ONS.usd, 2) : '—'}</b><em>${r.USD && r.EUR ? `دلار ${nf(r.USD.toman)}${stamp('USD')} · یورو ${nf(r.EUR.toman)}${stamp('EUR')}` : 'بازار جهانی'}</em></div>
+    </div>
+    ${fallback ? '<p class="dim" style="margin:8px 0 0">* از منبع پشتیبان ایران‌مارکت</p>' : ''}
+    ` : `<p class="dim" style="margin-top:8px">نرخ‌های بازار هنوز دریافت نشده — دکمهٔ بروزرسانی را بزنید.</p>`}
   </section>`;
 }
 function rateGuard(v, c) {
@@ -923,7 +937,7 @@ async function boot() {
       scheduleFxSync();
     }
   });
-  window.addEventListener('online',scheduleFxSync);
+  window.addEventListener('online',()=>{ scheduleFxSync(); if (!__appLocked) fetchMarketRates(false); });
   window.addEventListener('pageshow',scheduleFxSync);
   setInterval(()=>{if(!document.hidden)scheduleFxSync();},300000);
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});

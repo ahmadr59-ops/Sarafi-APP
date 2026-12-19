@@ -11,7 +11,7 @@
 //   • Revaluation is never income.
 // All internal months are 0-based.
 // ============================================================
-const APP_VERSION = 'v3.7.0';
+const APP_VERSION = 'v3.7.1';
 const FA = '۰۱۲۳۴۵۶۷۸۹';
 const MFA = ['فروردین', 'اردیبهشت', 'خرداد', 'تیر', 'مرداد', 'شهریور', 'مهر', 'آبان', 'آذر', 'دی', 'بهمن', 'اسفند'];
 const WD = ['یکشنبه', 'دوشنبه', 'سه‌شنبه', 'چهارشنبه', 'پنجشنبه', 'جمعه', 'شنبه'];
@@ -655,7 +655,88 @@ function buildExportCSV() {
 }
 
 // ---------------- Auto Market Rates ----------------
+const MARKET_SPECS = {
+  EUR: ['EUR_IRR_FREE', 'unit', 'IRR', 10000, 15000000],
+  USD: ['USD_IRR_FREE', 'unit', 'IRR', 10000, 10000000],
+  GOLD18: ['GOLD_18K_IRR', 'gram', 'IRR', 100000, 500000000],
+  SEKE: ['COIN_EMAMI_IRR', 'coin', 'IRR', 1000000, 5000000000],
+  ONS: ['XAU_USD', 'troy_ounce', 'USD', 500, 20000],
+  BTC: ['BTC_USD', 'unit', 'USD', 1000, 2000000]
+};
+const marketDay = new Intl.DateTimeFormat('sv-SE', {timeZone:'Asia/Tehran'});
+function marketTimeValid(at) {
+  return Number.isSafeInteger(at) && at > 0 && at <= Date.now()+300000;
+}
+function marketToday(at) {
+  return marketTimeValid(at) && marketDay.format(at) === marketDay.format(Date.now());
+}
+function validMarketValue(code, q) {
+  const [, , currency, min, max] = MARKET_SPECS[code];
+  const value = currency === 'IRR' ? q.toman : q.usd;
+  return (currency === 'IRR' ? Number.isSafeInteger(value) : Number.isFinite(value)) &&
+    value >= min && value <= max &&
+    (q.source === 'TGJU' || (code === 'BTC' && ['Coinbase','CoinGecko','Binance'].includes(q.source)));
+}
+// Only accept direct, timestamped v2 observations. An old file can supply a
+// diagnostic timestamp but cannot make any of its prices current.
+function readMarketBoard(feed) {
+  const rates = {};
+  if (feed?.v !== 2 || !marketTimeValid(feed.updatedMs) ||
+      Date.parse(feed.updatedAt) !== Math.floor(feed.updatedMs/1000)*1000 || !feed.rates) return null;
+  const j = gToJ(...marketDay.format(feed.updatedMs).split('-').map(Number));
+  if (feed.jalali?.y !== j.y || feed.jalali.m !== j.m-1 || feed.jalali.d !== j.d) return null;
+  for (const code of Object.keys(MARKET_SPECS)) {
+    const q = feed.rates[code];
+    if (q?.stale !== false || q.proxy !== false || q.fetchedMs !== feed.updatedMs ||
+        !marketToday(q.fetchedMs) || !validMarketValue(code,q)) continue;
+    rates[code] = {source:q.source, fetchedMs:q.fetchedMs, stale:false, proxy:false,
+      ...(MARKET_SPECS[code][2] === 'IRR' ? {toman:q.toman} : {usd:q.usd})};
+  }
+  return {rates, observed:feed.updatedMs};
+}
+function readIranMarket(json) {
+  const rows = Object.values(json?.data?.categories || {}).flat();
+  const rates = {};
+  let observed = 0;
+  for (const [code,[symbol,unit,currency]] of Object.entries(MARKET_SPECS)) {
+    const matches = rows.filter(row => row?.symbol === symbol);
+    if (matches.length !== 1) continue;
+    const x = matches[0], at = Date.parse(x.timestamp);
+    if (!marketTimeValid(at) || typeof x.timestamp !== 'string' || !/(Z|[+-]\d\d:\d\d)$/.test(x.timestamp)) continue;
+    observed = Math.max(observed,at);
+    if (!marketToday(at) || x.stale !== false || !Array.isArray(x.quality) || x.quality.length ||
+        x.currency !== currency || x.unit !== unit || x.unit_size !== 1 || !Number.isFinite(x.price)) continue;
+    const q = {source:x.source === 'tgju' ? 'TGJU' : x.source === 'binance' ? 'Binance' : '',
+      fallback:true, fetchedMs:at, stale:false, proxy:false,
+      ...(currency === 'IRR' ? {toman:x.price/10} : {usd:x.price})};
+    if (validMarketValue(code,q)) rates[code] = q;
+  }
+  return observed ? {rates, observed} : null;
+}
+// Mixed snapshots are local only. Never assign the newest timestamp to another symbol.
+function selectMarketRates(boards, backup, cache) {
+  const rates = {};
+  for (const code of Object.keys(MARKET_SPECS)) {
+    const ref = boards.map(b=>b?.rates[code]).filter(Boolean).sort((a,b)=>b.fetchedMs-a.fetchedMs)[0];
+    const alt = backup?.rates[code];
+    const old = cache?.rates?.[code];
+    let best = ref;
+    if (alt && (!ref || (alt.fetchedMs > ref.fetchedMs &&
+        Math.abs((alt.toman ?? alt.usd)/(ref.toman ?? ref.usd)-1) <= 0.05))) best = alt;
+    if (old && freshMarketItem(cache,old) && validMarketValue(code,old) &&
+        (!best || old.fetchedMs > best.fetchedMs)) best = old;
+    if (best) rates[code] = {...best};
+  }
+  if (rates.BTC) {
+    delete rates.BTC.toman;
+    if (rates.USD) rates.BTC.toman = Math.round(rates.BTC.usd * rates.USD.toman);
+  }
+  return rates;
+}
+
 function freshMarketItem(feed, item) {
+  if (feed?.v === 3) return !!item && item.stale === false && item.proxy === false &&
+    marketToday(item.fetchedMs) && item.fetchedMs <= feed.updatedMs && marketToday(feed.updatedMs);
   if (!item || feed.v !== 2 || item.stale !== false || item.proxy !== false ||
       !Number.isSafeInteger(item.fetchedMs) || item.fetchedMs !== feed.updatedMs ||
       item.fetchedMs > Date.now()+300000 || Date.now()-item.fetchedMs > 86400000) return false;
@@ -666,30 +747,30 @@ function applyAutoRates(feed, opts) {
   opts = opts || {};
   const res = { applied: [], skippedManual: [], skippedGuard: [] };
   if (!feed || !feed.rates || typeof feed.rates !== 'object') return res;
-  const d = (feed.jalali && feed.jalali.y > 1300) ? { y: +feed.jalali.y, m: +feed.jalali.m, d: +feed.jalali.d } : today();
+  const {y,m,d:day} = today(), d = {y,m,d:day};
   for (const c of ['EUR', 'USD']) {
     const item = feed.rates[c];
-    if (!freshMarketItem(feed,item) || item.source !== 'TGJU' || !Number.isSafeInteger(item.toman) || item.toman < 10000 || item.toman > 15000000) continue;
+    if (!freshMarketItem(feed,item) || !validMarketValue(c,item)) continue;
     const rate = item.toman;
-    if (!(rate > 0)) continue;
     const hasManualToday = ST.rates.some(r => r.cur === c && !r.auto && cmpD(r.date, d) === 0);
     if (hasManualToday) { res.skippedManual.push(c); continue; }
-    const prev = ST.rates
-      .filter(r => r.cur === c && !(r.auto && cmpD(r.date, d) === 0))
-      .sort((a, b) => cmpD(b.date, a.date) || (b.at || 0) - (a.at || 0))[0] || null;
+    const existing = ST.rates.find(r => r.cur === c && r.auto && cmpD(r.date, d) === 0);
+    if (existing && (existing.at > item.fetchedMs ||
+        (existing.at === item.fetchedMs && existing.rate === rate && existing.source === item.source))) continue;
+    const prev = existing || lastRate(c);
+    if (prev?.auto && prev.at > item.fetchedMs) continue;
     if (prev && Math.abs(rate - prev.rate) / prev.rate > 0.15 && !opts.force) {
       res.skippedGuard.push({ cur: c, rate, prev: prev.rate });
       continue;
     }
-    const src = item.source || 'auto';
-    const existing = ST.rates.find(r => r.cur === c && r.auto && cmpD(r.date, d) === 0);
+    const src = item.source;
     if (existing) {
-      if (existing.rate === rate && existing.source === src) continue;
       existing.rate = rate;
-      existing.at = feed.updatedMs || Date.now();
+      existing.at = item.fetchedMs;
       existing.source = src;
+      existing.fallback = !!item.fallback;
     } else {
-      ST.rates.push({ id: uid(), cur: c, date: d, rate, at: feed.updatedMs || Date.now(), auto: true, source: src });
+      ST.rates.push({ id: uid(), cur: c, date: d, rate, at: item.fetchedMs, auto: true, source: src, fallback: !!item.fallback });
     }
     res.applied.push(c);
   }
