@@ -23,13 +23,50 @@ async function dbGet(k) {
     q.onerror = () => rej(q.error);
   });
 }
+// Keep the exact disk image before normalization. Compare and replace in one
+// IndexedDB transaction, including for old ledgers without a revision field.
+let diskImage, writeBlocked=false, restoring=false, editing=false;
+function stopWrites(message) {
+  writeBlocked=true;
+  clearTimeout(ghTimer);clearTimeout(pubTimer);
+  const box=typeof document!=='undefined'&&document.getElementById('write-alert');
+  if(box){
+    box.hidden=false;
+    box.textContent=message+' ';
+    const reload=document.createElement('button');
+    reload.className='btn';reload.textContent='بازگشایی آخرین دفتر';
+    reload.onclick=()=>location.reload();box.append(reload);
+  }
+  return Error(message);
+}
+function staleBook(){
+  return stopWrites('نسخهٔ دیگری از دفتر ذخیره شده است. تغییر این پنجره ثبت نشد. مبلغ را یادداشت کنید و دفتر را دوباره باز کنید.');
+}
+function imageOf(raw){return JSON.stringify(raw??null);}
+async function requireCurrentBook(){
+  if(writeBlocked||restoring)throw Error('دفتر را دوباره باز کنید.');
+  if(diskImage===undefined)return;
+  const current=await dbGet('state');
+  if(imageOf(current)!==diskImage)throw staleBook();
+}
 async function dbSet(k, v) {
   const db = await idb();
   return new Promise((res, rej) => {
     const tx = db.transaction(STORE, 'readwrite');
-    tx.objectStore(STORE).put(v, k);
-    tx.oncomplete = () => res();
-    tx.onabort = tx.onerror = () => rej(tx.error);
+    const store=tx.objectStore(STORE);
+    let conflict=false;
+    if(k!=='state')store.put(v,k);
+    else {
+      const read=store.get(k);
+      read.onsuccess=()=>{
+        if(writeBlocked || diskImage===undefined || imageOf(read.result)!==diskImage){
+          conflict=true;tx.abort();return;
+        }
+        store.put(v,k);
+      };
+    }
+    tx.oncomplete=()=>{if(k==='state')diskImage=imageOf(v);res();};
+    tx.onabort=()=>rej(conflict?staleBook():tx.error);
   });
 }
 
@@ -63,35 +100,57 @@ function fxNotice(message){
 async function loadState() {
   fxBase=readFxBase();
   let raw = null;
-  try { raw = await dbGet('state'); } catch (e) { try { raw = JSON.parse(localStorage.getItem('sarafi_state') || 'null'); } catch (_) {} }
+  try {
+    raw = await dbGet('state');
+    diskImage=imageOf(raw);
+  } catch (e) {
+    try { raw = JSON.parse(localStorage.getItem('sarafi_state') || 'null'); } catch (_) {}
+    stopWrites('دسترسی به دفتر اصلی ممکن نیست. این نمایش فقط خواندنی است. فضای ذخیره‌سازی را بررسی کنید.');
+  }
   // Keep untouched copies before one-time major upgrades
   if (raw && !(raw.v >= 2)) { try { await dbSet('state_v1_backup', JSON.parse(JSON.stringify(raw))); } catch (e) {} }
   if (raw && raw.v === 2) { try { await dbSet('state_v2_backup', JSON.parse(JSON.stringify(raw))); } catch (e) {} }
   ST = normalize(raw);
-  if (raw && !(raw.v >= 3)) await sv();
+  reopenDetachedPayments();
+  if (!writeBlocked && raw && !(raw.v >= 3)) await sv();
 }
 
 let UNDO = null, saveQueue = Promise.resolve();
 function sv(strict=false) {
   const snap = JSON.parse(JSON.stringify(ST));
   const run = saveQueue.then(async () => {
-    try { await dbSet('state', snap); }
-    catch (e) { if(strict) throw e; try { localStorage.setItem('sarafi_state', JSON.stringify(snap)); } catch (_) { ntf('ذخیره انجام نشد'); } }
+    if(writeBlocked||restoring)throw Error('دفتر آمادهٔ نوشتن نیست.');
+    try { await dbSet('state',snap); }
+    catch(e){
+      if(!writeBlocked&&(!strict||!editing||saveQueue!==scheduled))stopWrites('ذخیره تأیید نشد. فضای دستگاه را بررسی کنید و دفتر را دوباره باز کنید.');
+      throw e;
+    }
   });
-  saveQueue = run.catch(() => {});
+  const scheduled=saveQueue = run.catch(() => {});
   return run.then(() => {
 
     if (typeof ghSchedule === 'function') ghSchedule();
     if (typeof schedulePublish === 'function') schedulePublish();
+    return true;
+  },e=>{
+    if(strict)throw e;
+    ntf(e.message);return false;
   });
 }
 async function commit(fn, msg) {
+  if(editing||restoring)return false;
+  if(writeBlocked){ntf('ثبت انجام نشد. دفتر را دوباره باز کنید.');return false;}
+  editing=true;
+  try {return await commitOnce(fn,msg);}
+  finally {editing=false;}
+}
+async function commitOnce(fn,msg) {
   const before = JSON.stringify(ST);
-  try { fn(); } catch (e) { ST=JSON.parse(before);ntf(e.message); return false; }
+  try { fn();reopenDetachedPayments(); } catch (e) { ST=JSON.parse(before);ntf(e.message); return false; }
   const owner=ST,write=sv(true),pending=saveQueue;
-  try { await write; } catch {
+  try { await write; } catch (e) {
     if (ST===owner && pending===saveQueue) ST=JSON.parse(before);
-    ntf('ثبت روی دستگاه تأیید نشد. فضای ذخیره‌سازی را بررسی کنید.');
+    ntf(writeBlocked?e.message:'ثبت روی دستگاه تأیید نشد. فضای ذخیره‌سازی را بررسی کنید.');
     return false;
   }
   UNDO = before;
@@ -101,12 +160,11 @@ async function commit(fn, msg) {
   return true;
 }
 async function undo() {
-  if (!UNDO) return;
-  ST = normalize(JSON.parse(UNDO));
-  UNDO = null;
-  await sv();
-  render();
-  ntf('بازگردانی شد');
+  if (!UNDO||editing||restoring||writeBlocked) return;
+  const previous=UNDO;
+  if(await commit(()=>{ST=normalize(JSON.parse(previous));},'بازگردانی شد')){
+    UNDO=null;ntf('بازگردانی شد');
+  }
 }
 
 async function downloadOrShare(text, name, mime, title) {
@@ -126,8 +184,7 @@ async function doBackup() {
   const t = today();
   if (await downloadOrShare(JSON.stringify({ type: 'sarafi-backup', version: 3, exportedAt: Date.now(), state: ST }), `sarafi-backup-${t.y}-${t.m + 1}-${t.d}.json`, 'application/json', 'پشتیبان صرافی')) {
     ST.settings.lastBackup = Date.now();
-    await sv();
-    ntf('فایل پشتیبان آماده شد');
+    if(await sv())ntf('فایل پشتیبان آماده شد');
   }
 }
 // Validate before replacement. The old ledger stays visible until IndexedDB confirms the write.
@@ -139,6 +196,10 @@ function restoreCandidate(d){
     arrays.some(k=>(Object.hasOwn(d,k)||d.v===3)&&(!Array.isArray(d[k])||!d[k].every(obj))))
     throw Error('ساختار نسخهٔ پشتیبان معتبر نیست.');
   const ledger=normalize(d);
+  if(ledger.fxLinks!=null&&(!obj(ledger.fxLinks)||Object.entries(ledger.fxLinks).some(([id,row])=>
+    !obj(row)||!obj(row.source)||!validateInbox({items:{[id]:row.source}})||
+    (row.payment&&(!row.deal||!obj(row.date)||!Number.isFinite(row.amount))))))throw Error('اطلاعات تطبیق پشتیبان معتبر نیست.');
+  reopenDetachedPayments(ledger);
   delete ledger.fxCleanup; // a backup cannot authorize remote inbox removal
   return ledger;
 }
@@ -148,15 +209,16 @@ async function replaceLedger(next,backupKey,valid){
     if(__appLocked||owner!==ST||queue!==saveQueue||!valid())throw Error('دفتر یا اتصال تغییر کرد. دوباره بررسی کنید.');
   };
   await queue;check();
+  if(editing||restoring||writeBlocked)throw Error('دفتر آماده نیست.');
   await dbSet(backupKey,JSON.parse(JSON.stringify(owner)));check();
   clearTimeout(ghTimer);clearTimeout(pubTimer);
   if(ghRawCfg().owner){
     localStorage.setItem(GH_CONFLICT,'1');localStorage.removeItem(GH_SHA);
   }
   forgetFxBase();
-  await dbSet('state',next);
-  if(owner!==ST||queue!==saveQueue)throw Error('دفتر در حین بازیابی تغییر کرد.');
-  ST=next;UNDO=null;
+  restoring=true;
+  try {await dbSet('state',next);ST=next;UNDO=null;}
+  finally {restoring=false;}
   if(!__appLocked){applyTheme();closeSheet();render();}
 }
 async function restoreFile(input) {
@@ -390,7 +452,7 @@ function ghContext(){
   return {cfg,generation:ghGeneration,stamp:ghStamp()};
 }
 function assertCurrent(ctx){
-  if (__appLocked || ctx.generation!==ghGeneration || ctx.stamp!==ghStamp() || ctx.link&&FxChannel.active(ctx.link.dest)!==ctx.link.ref || ctx.valid && !ctx.valid())
+  if (writeBlocked || restoring || __appLocked || ctx.generation!==ghGeneration || ctx.stamp!==ghStamp() || ctx.link&&FxChannel.active(ctx.link.dest)!==ctx.link.ref || ctx.valid && !ctx.valid())
     throw Error('اتصال یا دفتر تغییر کرد. دوباره بررسی کنید.');
 }
 async function ghRequest(ctx,path,opt={}){
@@ -435,11 +497,12 @@ function ghBackup(silent) {
     ghBusy = true;
     try {
       await saveQueue;
+      await requireCurrentBook();
       const hasData = !!(ST.started || ST.deals.length || ST.openings.length || ST.spends.length || ST.swaps.length);
       if (silent && !hasData) return false;
       assertCurrent(ctx);
       const owner=ST,queue=saveQueue;
-      ctx.valid=()=>owner===ST && queue===saveQueue;
+      ctx.valid=()=>owner===ST && queue===saveQueue&&!writeBlocked&&!restoring;
       const snapshot=JSON.parse(JSON.stringify(ST));
       const payload=JSON.stringify(await ghEnc(snapshot,ctx.cfg.pass));
       const knownSha = localStorage.getItem(GH_SHA) || '';
@@ -460,6 +523,7 @@ function ghBackup(silent) {
           if (silent || i>0 || !confirm('نسخهٔ مقصد تغییر کرده یا حذف شده است. پشتیبان فعلی جای آن نوشته شود؟')) return false;
           approvedSha=sha||'';
         }
+        await requireCurrentBook();
         const t = today();
         const p = await ghFetch(ctx,'/contents/' + GH_FILE, {
           method: 'PUT',
@@ -579,7 +643,7 @@ function validateInbox(data) {
   return obj(data)&&Object.keys(data).length===1&&obj(data.items)&&Object.entries(data.items).every(([id,it])=>{
     const d=it?.date;
     return /^[\w.:-]{1,249}$/.test(id)&&!Object.hasOwn(Object.prototype,id)&&obj(it)&&it.id===id&&
-      ['pay','recv'].includes(it.kind)&&Number.isSafeInteger(it.a)&&it.a>0&&obj(d)&&
+      (it.rev==null||Number.isSafeInteger(it.rev)&&it.rev>=0)&&['pay','recv'].includes(it.kind)&&Number.isSafeInteger(it.a)&&it.a>0&&obj(d)&&
       [d.y,d.m,d.d].every(Number.isInteger)&&d.y>=1300&&d.y<1500&&d.m>=0&&d.m<12&&d.d>=1&&d.d<=jMonthLen(d.y,d.m)&&
       typeof it.bank==='string'&&typeof it.acc==='string'&&Number.isSafeInteger(it.createdAt)&&it.createdAt>0;
   });
@@ -595,7 +659,8 @@ function validStatus(st){
     seen.add(x.id);
   }
   if(st.receipts==null)return st.phase==null&&st.revision==null;
-  if(!['active','cleared','advance'].includes(st.phase)||(st.phase==='cleared'&&st.target!==0)||
+  if(st.phase==='receipts'&&(st.ready!==false||st.target!==0||st.spends.length))return false;
+  if(!['active','cleared','advance','receipts'].includes(st.phase)||(st.phase==='cleared'&&st.target!==0)||
     !Number.isSafeInteger(st.revision)||st.revision<1)return false;
   const refs=new Set();
   for(const k of ['settled','waiting','ignored']){
@@ -604,6 +669,15 @@ function validStatus(st){
       if(typeof id!=='string'||!id||refs.has(id))return false;
       refs.add(id);
     }
+  }
+  const {review=[],stamps=[],waiting}=st.receipts;
+  if(!Array.isArray(review)||!Array.isArray(stamps))return false;
+  const open=new Set(waiting),seenStamp=new Set();
+  if(new Set(review).size!==review.length||review.some(id=>!open.has(id)))return false;
+  for(const pair of stamps){
+    if(!Array.isArray(pair)||pair.length!==2||typeof pair[1]!=='string'||
+        !refs.has(pair[0])||open.has(pair[0])||seenStamp.has(pair[0]))return false;
+    seenStamp.add(pair[0]);
   }
   return true;
 }
@@ -643,13 +717,24 @@ async function fetchSfInbox(manual=false,legacy=false) {
     const { data } = await ghFileRead(ctx,'sarafi-inbox.json',legacy);
     assertCurrent(ctx);
     const items = (data && data.items) || {};
-    let n = 0;
-    Object.values(items).forEach(it => {
-      if (!ST.bridgeDone[it.id] && !ST.bridge.some(b => b.id === it.id)) { ST.bridge.push(it); n++; }
-    });
+    if(editing||restoring||writeBlocked)return 0;
+    const before=JSON.stringify(ST);
+    let n=0;
+    for(const it of Object.values(items)){
+      const pending=ST.bridge.find(b=>b.id===it.id);
+      const previous=pending||ST.fxLinks?.[it.id]?.source;
+      if(pending||ST.bridgeDone[it.id]){
+        // Only an explicitly newer bank correction can reopen an item.
+        if(!it.rev||it.rev<=(previous?.rev||0))continue;
+        delete ST.bridgeDone[it.id];
+        if(ST.fxCleanup)delete ST.fxCleanup[it.id];
+        ST.bridge=ST.bridge.filter(b=>b.id!==it.id);
+      }
+      ST.bridge.push({...it,review:!!it.rev});n++;
+    }
     if(n){
-      const imported=new Set(ST.bridge.slice(-n));
-      try{await sv(true);}catch(e){if(ST===owner)ST.bridge=ST.bridge.filter(x=>!imported.has(x));throw e;}
+      UNDO=null;
+      try{await sv(true);}catch(e){if(ST===owner)ST=JSON.parse(before);throw e;}
       if(!__appLocked)render();
     }
     return n;
@@ -665,7 +750,7 @@ function sfInboxRemove(id,expected) {
       const { sha, data } = await ghFileRead(ctx,'sarafi-inbox.json');
       if (!data || !data.items || !data.items[id]) return true;
       const item=data.items[id];
-      if(!expected||expected.id!==id||['a','kind','bank','acc','createdAt'].some(k=>item[k]!==expected[k])||
+      if(!expected||expected.id!==id||(expected.rev||0)!==(item.rev||0)||['a','kind','bank','acc','createdAt'].some(k=>item[k]!==expected[k])||
         ['y','m','d'].some(k=>item.date[k]!==expected.date?.[k]))return false;
       delete data.items[id];
       const p = await ghFileWrite(ctx,'sarafi-inbox.json', data, 'صندوق صرافی — ثبت شد', sha);
@@ -676,12 +761,16 @@ function sfInboxRemove(id,expected) {
   });
 }
 let pubTimer = null;
+function canSendFx(){
+  return bridgeReady()||!!(ST.started&&(ST.bridge.length||Object.keys(ST.bridgeDone).length));
+}
 function publishStatus() {
-  if (!bridgeOn() || __appLocked || !bridgeReady()) return Promise.resolve(false);
+  if (!bridgeOn() || __appLocked || !canSendFx()) return Promise.resolve(false);
   const ctx=ghContext();
   return ghRun(async () => {
     assertCurrent(ctx);
-    if (!bridgeOn() || __appLocked || !bridgeReady()) return false;
+    if (!bridgeOn() || __appLocked || !canSendFx()) return false;
+    await requireCurrentBook();
     const by = {}; let value = 0, cost = 0; const sc = {};
     ['EUR', 'USD'].forEach(c => {
       const v = vault(c); sc[c] = v.spendCost;
@@ -695,8 +784,8 @@ function publishStatus() {
       spends: ST.spends.map(s => ({ id: s.id, date: s.date, cur: s.cur, amt: s.amt, toman: sc[s.cur][s.id] || 0, cat: s.cat })),
       // Amount and acknowledgements must describe the same in-memory snapshot.
       receipts: settlementReceipt(),
-      phase: bridgeFunded() ? 'active' : bridgeAdvance() ? 'advance' : 'cleared',
-      ready: true, at: Date.now()
+      phase: !bridgeReady()?'receipts':bridgeFunded()?'active':bridgeAdvance()?'advance':'cleared',
+      ready: bridgeReady(), at: Date.now()
     };
     const owner=ST, queue=saveQueue;
     ctx.valid=()=>ST===owner&&queue===saveQueue;
@@ -711,6 +800,7 @@ function publishStatus() {
     if(!sha && (base?.ref===link.ref && base.dest===link.dest || base?.at&&!base.ref))
       return fxNotice('گزارش قبلی پیدا نشد. اتصال را بررسی کنید.');
     if(sha){
+      if(st.phase==='receipts'&&prev?.phase!=='receipts')return conflict();
       if(!prev?.at||base?.ref===link.ref&&base.dest===link.dest&&base.revision>prev.revision)return conflict();
       const ours=base?.ref===link.ref && base.dest===link.dest && base.sha===sha &&
         base.revision===prev.revision && base.at===prev.at;
@@ -731,6 +821,7 @@ function publishStatus() {
       localStorage.setItem('sarafi_bridge_invalid','1');
       return fxNotice('تاریخ و بهای خرج‌های ارزی را بررسی کنید.');
     }
+    await requireCurrentBook();
     const p = await ghFileWrite(ctx,'sarafi-status.json', st, 'وضعیت صرافی', sha);
     if (p.ok) {
       rememberFx(ctx,p.json().content.sha,st);
@@ -748,7 +839,7 @@ function scheduleFxSync(){
 }
 function schedulePublish(){ scheduleFxSync(); }
 async function syncFx(){
-  if(__appLocked||!bridgeOn()||document.hidden||navigator.onLine===false)return;
+  if(writeBlocked||restoring||__appLocked||!bridgeOn()||document.hidden||navigator.onLine===false)return;
   if(fxRunning){fxAgain=true;return;}
   fxRunning=true;
   const ctx=ghContext();
@@ -757,7 +848,7 @@ async function syncFx(){
     assertCurrent(ctx);
     await fetchSfInbox(true);
     assertCurrent(ctx);
-    if(bridgeReady()){
+    if(canSendFx()){
       if(await publishStatus()){
         assertCurrent(ctx);
         await retireFxReceipts(ctx);
@@ -773,7 +864,14 @@ async function syncFx(){
 }
 // Save the original identity with the accounting edit. Reconnects retry
 // cleanup only after the publication is confirmed, including after restart.
-function queueFxReceipt(item,result){
+function queueFxReceipt(item,result,deal,payment){
+  const source={id:item.id,kind:item.kind,a:item.a,date:{...item.date},createdAt:item.createdAt,bank:'',acc:'',rev:item.rev||0};
+  const link={source};
+  if(result!=='ignored'){
+    if(!payment||!deal||!bridgeDirection(item,deal))throw Error('پرداخت را دوباره بررسی کنید.');
+    Object.assign(link,{deal:deal.id,payment:payment.id,amount:payment.amount,date:{...payment.date}});
+  }
+  (ST.fxLinks??={})[item.id]=link;
   ST.bridgeDone[item.id]=result;
   if(!bridgeOn()||item.acc||item.bank)return;
   const dest=ghDest(ghCfg()),ref=FxChannel.active(dest);

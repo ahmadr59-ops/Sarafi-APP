@@ -186,3 +186,50 @@ test('FX1 requires both permission and a key, rejects wrong file, account, plain
   e.ct=(e.ct.startsWith('a')?'b':'a')+e.ct.slice(1);
   await assert.rejects(c.open(l,'status',file(e)));
 });
+
+test('a pending save cannot be submitted twice',async t=>{
+  const {run,context,db}=fixture(t);
+  let release;
+  context.hold=new Promise(resolve=>{release=resolve;});
+  run("dbSet=async(k,v)=>{await hold;db.set(k,v)};ST.settings.count=0");
+  const first=run("commit(()=>ST.settings.count++,'saved')");
+  assert.equal(await run("commit(()=>ST.settings.count++,'duplicate')"),false);
+  release();
+  assert.equal(await first,true);
+  assert.equal(db.get('state').settings.count,1);
+});
+
+test('payment links survive reload, exclude double matching and reopen on deletion',async t=>{
+  const {run,context}=fixture(t);
+  context.bank=structuredClone(item);
+  run(`const deal=addDeal({date:bank.date,cur:'EUR',amt:1,rate:400});
+    const pay=addPay(deal.id,{amount:400,date:bank.date});
+    queueFxReceipt(bank,1,deal,pay);
+    ST=restoreCandidate(JSON.parse(JSON.stringify(ST)))`);
+  assert.equal(run("settlementReceipt().stamps[0][1]"),'pay|400|1405|0|1|0');
+  assert.equal(run("matchingPayments({...bank,id:'two'}).length"),0);
+  assert.equal(await run("commit(()=>{ST.deals[0].pays=[]},'removed')"),true);
+  assert.equal(run("settlementReceipt().settled.length"),0);
+  assert.equal(run("settlementReceipt().review[0]"),'one');
+  assert.equal(run("ST.bridge[0].bank+ST.bridge[0].acc"),'');
+  assert.throws(()=>run("restoreCandidate({...def(),fxLinks:{one:{}}})"));
+  await run('undo()');
+  assert.equal(run("settlementReceipt().settled[0]"),'one');
+});
+
+test('receipt-only notices never claim to value an empty book',async t=>{
+  const {run,context,connect,writes}=fixture(t);await connect({share:true});
+  context.bank=structuredClone(item);
+  run("queueFxReceipt(bank,'ignored')");
+  assert.equal(await run("publishStatus()"),true);
+  const body=JSON.parse(writes().at(-1).body);
+  context.box={type:'file',encoding:'base64',content:body.content,sha};
+  const notice=await run("FxChannel.open(link,'status',box)");
+  assert.equal(notice.phase,'receipts');
+  assert.equal(notice.ready,false);
+  assert.equal(notice.receipts.ignored[0],'one');
+  assert.equal(notice.target,0);
+  context.notice=notice;
+  assert.equal(run("validStatus({...notice,ready:true})"),false);
+  assert.equal(run("validStatus({...notice,target:99})"),false);
+});
