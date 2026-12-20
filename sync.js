@@ -81,7 +81,7 @@ function forgetFxBase(){
 }
 function rememberFx(ctx,sha,st){
   assertCurrent(ctx);
-  const next={ref:ctx.link.ref,dest:ctx.link.dest,sha,revision:st.revision,at:st.at,target:st.target};
+  const next={checked:Date.now(),ref:ctx.link.ref,dest:ctx.link.dest,sha,revision:st.revision,at:st.at,target:st.target};
   localStorage.setItem('sarafi_pub',JSON.stringify(next));
   fxBase=next;
   localStorage.removeItem('sarafi_bridge_invalid');
@@ -432,7 +432,8 @@ function resetLockOnly() {
 
 function ghOn() { const c = ghCfg(); return !!(c.approved && c.owner && c.repo && c.token); }
 function backupOn(){return ghOn()&&!!ghCfg().pass?.trim();}
-function bridgeOn(){return ghOn()&&ghCfg().share===true&&!!FxChannel.active(ghDest(ghCfg()));}
+function fxStopped(){return localStorage.getItem('sarafi-fx-paused')==='1';}
+function bridgeOn(){return !fxStopped()&&ghOn()&&ghCfg().share===true&&!!FxChannel.active(ghDest(ghCfg()));}
 const b2s = b => { let s = ''; const u = new Uint8Array(b); for (let i = 0; i < u.length; i += 32768) s += String.fromCharCode.apply(null, u.subarray(i, i + 32768)); return btoa(s); };
 const s2b = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
 
@@ -456,7 +457,7 @@ function ghContext(){
   return {cfg,generation:ghGeneration,stamp:ghStamp()};
 }
 function assertCurrent(ctx){
-  if (writeBlocked || restoring || __appLocked || ctx.generation!==ghGeneration || ctx.stamp!==ghStamp() || ctx.link&&FxChannel.active(ctx.link.dest)!==ctx.link.ref || ctx.valid && !ctx.valid())
+  if (writeBlocked || restoring || __appLocked || ctx.generation!==ghGeneration || ctx.stamp!==ghStamp() || ctx.link&&fxStopped() || ctx.link&&FxChannel.active(ctx.link.dest)!==ctx.link.ref || ctx.valid && !ctx.valid())
     throw Error('اتصال یا دفتر تغییر کرد. دوباره بررسی کنید.');
 }
 async function ghRequest(ctx,path,opt={}){
@@ -494,6 +495,7 @@ function ghErr(r) {
     : 'خطای GitHub (' + r.status + ')';
 }
 function ghBackup(silent) {
+  if(silent&&automaticBackupPaused())return Promise.resolve(false);
   if (!backupOn()) { if (!silent) ntf('ابتدا تنظیمات اتصال و رمز پشتیبان را ذخیره کنید.'); return Promise.resolve(false); }
   const ctx=ghContext();
   return ghRun(async () => {
@@ -639,7 +641,7 @@ const FxChannel=(()=>{
    const ref=active(dest);if(!ref)return;
    localStorage.removeItem(pointer);device('delete',ref).catch(()=>{});
  }
- return {generate,derive,active,path,seal,open,load,bind,forget};
+ return {registered:()=>!!localStorage.getItem(pointer),generate,derive,active,path,seal,open,load,bind,forget};
 })();
 
 function validateInbox(data) {
@@ -842,10 +844,12 @@ function scheduleFxSync(){
   pubTimer=setTimeout(syncFx,1200);
 }
 function schedulePublish(){ scheduleFxSync(); }
-async function syncFx(){
-  if(writeBlocked||restoring||__appLocked||!bridgeOn()||document.hidden||navigator.onLine===false)return;
+async function syncFx(manual=false){
+  if(writeBlocked||restoring||__appLocked||!bridgeOn()||!manual&&document.hidden||navigator.onLine===false){
+    if(manual&&typeof paintFxState==='function')paintFxState();return;
+  }
   if(fxRunning){fxAgain=true;return;}
-  fxRunning=true;
+  fxRunning=true;if(typeof paintFxState==='function')paintFxState();
   const ctx=ghContext();
   try{
     await saveQueue;
@@ -862,7 +866,7 @@ async function syncFx(){
     if(!__appLocked&&ctx.generation===ghGeneration)
       fxNotice('ارتباط با سرمایه برقرار نشد. دوباره تلاش می‌کنیم.');
   }finally{
-    fxRunning=false;
+    fxRunning=false;if(typeof paintFxState==='function')paintFxState();
     if(fxAgain){fxAgain=false;scheduleFxSync();}
   }
 }
@@ -895,8 +899,22 @@ async function retireFxReceipts(ctx){
   }
   if(changed)await sv(true);
 }
+function automaticBackupPaused(){return localStorage.getItem(GH_KEY+'-pause-auto')==='1';}
+function toggleAutoBackup(){
+ if(ghBusy)return ntf('پس از پایان پشتیبان‌گیری دوباره بزنید.');
+ try{
+   if(automaticBackupPaused())localStorage.removeItem(GH_KEY+'-pause-auto');
+   else localStorage.setItem(GH_KEY+'-pause-auto','1');
+ }catch{return ntf('ذخیرهٔ وضعیت ممکن نشد.');}
+ clearTimeout(ghTimer);
+ if(!automaticBackupPaused())ghSchedule();
+ openBackups();
+}
+function autoBackupControl(){
+ return ghOn()&&ghCfg().pass?`<div class="link-row"><strong>پشتیبان خودکار GitHub</strong><button role="switch" type="button" aria-checked="${!automaticBackupPaused()}" aria-label="پشتیبان خودکار GitHub" onclick="toggleAutoBackup()"></button></div>`:'';
+}
 function ghSchedule() {
-  if (!backupOn()) return;
+  if (!backupOn()||automaticBackupPaused()) return;
   clearTimeout(ghTimer);ghTimer=setTimeout(()=>ghBackup(true),15000);
 }
 function ghStatusText() {
@@ -904,15 +922,16 @@ function ghStatusText() {
   if (!ghOn()) return c.owner?'برای ادامه، اتصال خصوصی را در تنظیمات تأیید کنید.':'غیرفعال';
   if (!backupOn()) return 'ارسال پشتیبان متوقف است. رمز پشتیبان را تنظیم کنید.';
   if (localStorage.getItem(GH_CONFLICT)==='1') return 'نسخهٔ مقصد تغییر کرده است. قبل از ارسال، تاریخچه را بررسی کنید.';
+  if(automaticBackupPaused())return 'پشتیبان خودکار متوقف است. می‌توانید دستی پشتیبان بگیرید.';
   const last=+localStorage.getItem(GH_LAST)||0;
   return (localStorage.getItem('sarafi_backup_failed')?'آخرین تلاش تأیید نشد. اتصال و مجوز مخزن را بررسی کنید. ':'')+'پشتیبان رمزدار'+(pinEnabled()?'':' تا بستن اپ')+' · '+(last?'آخرین ارسال تأییدشده '+new Date(last).toLocaleString('fa-IR'):'هنوز ارسالی تأیید نشده است.');
 }
 function fxControls(){
  if(!ghOn()||!ghCfg().share)return '';
- const ready=bridgeOn();
+ const ready=!!FxChannel.active(ghDest(ghCfg()));
  return `<section class="list" id="fx-panel">
  <h3>ارتباط رمزدار با سرمایه</h3>
- <p class="dim">${ready?'تبادل خودکار با سرمایه فعال است.':'یک کد بسازید و در سرمایه، بیشتر ← صرافی وارد کنید. کد مانند رمز است. آن را خصوصی نگه دارید.'}</p>
+ <p class="dim">${ready?'کلید این دستگاه ثبت شده است.':'یک کد بسازید و در سرمایه، بیشتر ← صرافی وارد کنید. کد مانند رمز است. آن را خصوصی نگه دارید.'}</p>
  <p id="fx-alert" role="status" ${fxIssue?'':'hidden'}>${esc(fxIssue)}</p>
  ${ready?'<details><summary>تنظیمات پیشرفته و بررسی اتصال</summary>':''}
  <button class="btn" onclick="fxStart(this)">${ready?'ساخت کد جایگزین':'ساخت کد اتصال'}</button>
@@ -931,12 +950,12 @@ async function fxCopy(){
 }
 function fxForget(){
  if(!confirm('تبادل در این دستگاه متوقف می‌شود. کلید و فایل‌های دستگاه‌های دیگر باقی می‌مانند. ادامه؟'))return;
- FxChannel.forget(ghDest(ghCfg()));forgetFxBase();openGhSheet();
+ FxChannel.forget(ghDest(ghCfg()));localStorage.removeItem('sarafi-fx-paused');forgetFxBase();openConnections();
 }
 async function fxStart(btn,recover=false){
  const panel=$('fx-panel'),note=$('fx-note');
  if(!ghOn()||!ghCfg().share||panel.dataset.pending)return;
- if(bridgeOn()&&!confirm('ابتدا صف قبلی را در هر دو اپ بررسی کنید. کد جدید، صندوق جدا می‌سازد و باید دوباره در سرمایه وارد شود. ادامه؟'))return;
+ if(FxChannel.registered()&&!confirm('ابتدا صف قبلی را در هر دو اپ بررسی کنید. کد جدید، صندوق جدا می‌سازد و باید دوباره در سرمایه وارد شود. ادامه؟'))return;
  const ctx=ghContext(),dest=ghDest(ctx.cfg);
  ctx.valid=()=>panel.isConnected&&$('ov').classList.contains('on')&&!$('gh-save')?.disabled;
  panel.dataset.pending='1';btn.disabled=true;note.textContent='در حال بررسی مخزن خصوصی…';
@@ -953,8 +972,8 @@ async function fxStart(btn,recover=false){
    if(!read.ok||(await FxChannel.open(l,'proof',read.json())).purpose!=='pair')throw Error();
    assertCurrent(ctx);
    await FxChannel.bind(l,()=>{assertCurrent(ctx);return true;});
-   forgetFxBase();scheduleFxSync();
-   openGhSheet();
+   localStorage.removeItem('sarafi-fx-paused');forgetFxBase();scheduleFxSync();
+   openConnections();$('fx-manual').open=true;
    if(!recover){const advanced=$('fx-out').closest('details');if(advanced)advanced.open=true;$('fx-out').hidden=false;$('fx-code').value=code;}
    $('fx-note').textContent=recover?'کلید بررسی و ذخیره شد.':'کد فقط در این صفحه در دسترس است. قبل از بستن، آن را کپی کنید.';
  }catch{note.textContent='اتصال تأیید نشد. مخزن خصوصی، مجوز، کد و اینترنت را بررسی کنید.';}
@@ -971,25 +990,24 @@ async function fxRefresh(btn,legacy=false){
  finally{btn.disabled=false;}
 }
 
-function openGhSheet(message='') {
+function openGhSheet(message='',accessOnly=false) {
   if (__appLocked) return;
   const c=ghCfg();
-  openSheet(`${sheetHead('اتصال خصوصی GitHub','پشتیبان صرافی و تبادل با سرمایه')}
-  <p class="dim" id="gh-status">${esc(ghStatusText())}</p>
-  <div id="gh-fields">
+  openSheet(`${sheetHead(accessOnly?'دسترسی خصوصی':'پشتیبان GitHub')}
+  <p class="dim" id="gh-status">${accessOnly?'برای اتصال دستی، همان مخزن خصوصی سرمایه را انتخاب کنید.':esc(ghStatusText())}</p>
+  <div id="gh-fields" data-access="${accessOnly}">
   ${field('مالک مخزن', `<input id="gh-owner" dir="ltr" autocapitalize="none" value="${esc(c.owner||'')}">`)}
   ${field('نام مخزن خصوصی', `<input id="gh-repo" dir="ltr" autocapitalize="none" value="${esc(c.repo||'')}">`)}
   ${field('توکن دسترسی', `<input id="gh-token" type="password" dir="ltr" autocomplete="off" placeholder="${c.token?'برای حفظ توکن خالی بگذارید':''}">`, 'فقط برای همین مخزن با دسترسی خواندن و نوشتن Contents')}
   <button class="btn" id="gh-test" onclick="saveGh(false)">آزمایش اتصال بدون ارسال دادهٔ مالی</button>
   <p class="dim" role="status" id="gh-feedback">${esc(message)}</p>
-  ${field('رمز جداگانهٔ پشتیبان', `<input id="gh-pass" type="password" autocomplete="new-password" placeholder="${c.pass?'برای حفظ رمز خالی بگذارید':''}">`, 'بدون رمز ارسال پشتیبان متوقف است. رمز را در جای امن نگه دارید.')}
+  <div style="${accessOnly?'display:none':''}">${field('رمز جداگانهٔ پشتیبان', `<input id="gh-pass" type="password" autocomplete="new-password" placeholder="${c.pass?'برای حفظ رمز خالی بگذارید':''}">`, 'بدون رمز ارسال پشتیبان متوقف است. رمز را در جای امن نگه دارید.')}
   ${field('تکرار رمز جدید', '<input id="gh-repeat" type="password" autocomplete="new-password">')}
   <p class="dim">${pinEnabled()?'توکن و رمز با کلید قفل برنامه ذخیره می‌شوند.':'بدون قفل برنامه، توکن و رمز فقط تا بستن اپ در حافظه می‌مانند.'}</p>
-  <label><input id="gh-share" type="checkbox" ${c.share?'checked':''}> تبادل با سرمایه از طریق مخزن خصوصی</label>
-  <p class="dim">موجودی ارز، خرج‌ها و وضعیت تطبیق فقط پس از اتصال با کد و در فایل‌های رمزدار مبادله می‌شوند. برای توقف کامل در هر دو اپ قطع کنید.</p>
+  </div>
+  ${accessOnly&&!pinEnabled()?'<p class="dim">بدون قفل، دسترسی فقط تا بستن برنامه فعال است.</p>':''}
   <button class="btn pri" id="gh-save" onclick="saveGh(true)">ذخیرهٔ تنظیمات و فعال‌سازی</button></div>
-  ${fxControls()}
-  ${ghOn()?`<div class="acts"><button class="btn" id="gh-now" onclick="ghBackup(false)" ${backupOn()?'':'disabled'}>پشتیبان رمزدار الآن</button><button class="btn" id="gh-history" onclick="ghHist()">نسخه‌ها و بازیابی</button></div><div id="gh-hist"></div>`:''}
+  ${!accessOnly&&ghOn()?`<div class="acts"><button class="btn" id="gh-now" onclick="ghBackup(false)" ${backupOn()?'':'disabled'}>پشتیبان رمزدار الآن</button><button class="btn" id="gh-history" onclick="ghHist()">نسخه‌ها و بازیابی</button></div><div id="gh-hist"></div>`:''}
   ${c.owner?'<button class="btn danger" onclick="ghOff()">قطع اتصال در این دستگاه</button>':''}
   <button class="btn" onclick="openSettings()">بازگشت به تنظیمات</button>`);
   $('gh-fields').oninput=()=>{
@@ -1013,9 +1031,11 @@ async function saveGh(activate=false) {
       const pass=val('gh-pass');
       if(pass!==val('gh-repeat')||pass&&!pass.trim())throw Error('رمز و تکرار آن را بررسی کنید.');
       cfg.pass=pass||(same&&old.pass)||'';
-      cfg.share=$('gh-share').checked;cfg.approved=true;
-      if(!cfg.pass&&!confirm('بدون رمز، ارسال پشتیبان فعال نمی‌شود. تنظیمات برای بازیابی یا تبادل ذخیره شود؟'))return false;
-      if(old.pass&&(!pinEnabled()||old.pass!==cfg.pass)&&!confirm('رمز قبلی برای بازیابی لازم است. پیش از ادامه مطمئن شوید آن را در جای امن دارید.'))return false;
+      const accessOnly=panel.dataset?.access==='true';
+      if(accessOnly&&!same&&old.token)throw Error('تغییر مخزن را از تنظیمات پیشرفتهٔ پشتیبان انجام دهید.');
+      cfg.share=accessOnly||same&&old.share===true;cfg.approved=true;
+      if(!accessOnly&&!cfg.pass&&!confirm('بدون رمز، ارسال پشتیبان فعال نمی‌شود. تنظیمات برای بازیابی یا تبادل ذخیره شود؟'))return false;
+      if(old.pass&&(old.pass!==cfg.pass||!pinEnabled()&&ghRawCfg().token)&&!confirm('رمز قبلی برای بازیابی لازم است. پیش از ادامه مطمئن شوید آن را در جای امن دارید.'))return false;
     }
     feedback.textContent='در حال بررسی مخزن خصوصی…';
     await verifyPrivate(ctx);assertCurrent(ctx);
@@ -1023,6 +1043,7 @@ async function saveGh(activate=false) {
     await persistGhCfg(cfg,ctx.valid);
     if(!same||!old.approved)clearTracking();
     scheduleFxSync();
+    if(panel.dataset?.access==='true'){openConnections();$('fx-manual').open=true;return true;}
     openGhSheet(cfg.pass?'تنظیمات ذخیره شد. برای بررسی اولین ارسال، پشتیبان رمزدار را بزنید.':'تنظیمات ذخیره شد. ارسال پشتیبان تا تعیین رمز غیرفعال است.');
     return true;
   }catch(e){
@@ -1031,8 +1052,8 @@ async function saveGh(activate=false) {
   }finally{fields.forEach(el=>el.disabled=false);}
 }
 function ghOff() {
-  if(!confirm('توکن و رمز این دستگاه پاک می‌شوند. رمز بازیابی را نگه دارید. فایل‌های GitHub باقی می‌مانند. ادامه؟'))return;
-  FxChannel.forget(ghDest(ghCfg()));stopGh();localStorage.removeItem(GH_KEY);clearTracking();openSettings();
+  if(!confirm('دسترسی GitHub و اتصال سرمایه از این دستگاه حذف می‌شوند. رمز بازیابی را نگه دارید. فایل‌های GitHub باقی می‌مانند. ادامه؟'))return;
+  FxChannel.forget(ghDest(ghCfg()));localStorage.removeItem('sarafi-fx-paused');stopGh();localStorage.removeItem(GH_KEY);clearTracking();openSettings();
 }
 
 async function ghHist() {

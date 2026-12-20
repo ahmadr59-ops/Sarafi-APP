@@ -508,3 +508,15 @@ select.currency-bar{width:100%;margin-top:14px;background:var(--card);border:1px
 .mktbox summary{cursor:pointer;font-size:14px;font-weight:700}
 .mktbox[open] summary{margin-bottom:10px}
 @media(max-width:385px){.pref-row{gap:7px;padding:11px 9px}.pref-row small{max-width:32%}.pref-icon{width:30px;height:30px}}
+
+.link-row{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:4px 0;font:inherit}
+.link-row strong{font-size:15px}.link-row button[role=switch]{cursor:pointer;position:relative;border:0;width:52px;min-width:52px;height:44px;padding:0;background:transparent;box-shadow:none;flex:none}
+.link-row button[role=switch]::before,.link-row button[role=switch]::after{content:"";position:absolute;border-radius:40px;transition:background .18s,left .18s}
+.link-row button[role=switch]::before{inset:7px 1px;background:#788499}
+.link-row button[role=switch]::after{width:24px;height:24px;left:4px;top:10px;background:#fff;box-shadow:0 1px 4px #0003}
+.link-row button[aria-checked=true]::before{background:#138463}.link-row button[aria-checked=true]::after{left:24px}
+.link-state{font-size:13px;line-height:1.9;margin:2px 0 12px;overflow-wrap:anywhere}
+.link-state small{display:block;font-size:12px;opacity:.82}
+.link-tools{margin:10px 0;font-size:13px;line-height:1.9}
+.link-tools>summary{padding:12px 2px;cursor:pointer;font-weight:600}
+.link-tools button,.link-tools input{margin-block:5px}

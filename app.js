@@ -29,7 +29,8 @@ function openSheet(html){
 function closeSheet(){
   if(!$('ov').classList.contains('on'))return;
 
-  if ($('gh-fields')||$('fx-panel')||$('pin_new')) $('sheet').replaceChildren();
+  if($('link-setup'))QuickLink.cancel();
+  if ($('gh-fields')||$('link-setup')||$('fx-panel')||$('pin_new')) $('sheet').replaceChildren();
   $('ov').classList.remove('on');document.body.classList.remove('sheet-open');
   const old=sheetOpener;sheetOpener=null;
   (old?.isConnected&&old!==document.body?old:document.querySelector('.tabs .on'))?.focus({preventScroll:true});
@@ -929,14 +930,14 @@ const prefBack='<button class="btn back-pref" onclick="openSettings()">بازگ�
 function openSettings(){
   const list=curs(), c=ghCfg();
   const needs=localStorage.getItem(GH_CONFLICT)==='1'||localStorage.getItem('sarafi_backup_failed');
-  const backup=needs?'نیاز به بررسی':backupOn()?(localStorage.getItem(GH_LAST)?'خودکار':'در انتظار ارسال'):c.owner?'نیاز به تنظیم':'دستی';
+  const backup=needs?'نیاز به بررسی':backupOn()&&automaticBackupPaused()?'دستی':backupOn()?(localStorage.getItem(GH_LAST)?'خودکار':'در انتظار ارسال'):c.owner?'نیاز به تنظیم':'دستی';
   openSheet(sheetHead('تنظیمات')+`<div class="pref-group">
     ${prefRow('look','ظاهر برنامه',APPEARANCE[ST.settings.theme]||APPEARANCE.auto,'openAppearance()')}
     ${prefRow('rate','ارزها و نرخ‌ها',list.length>2?toFa(list.length)+' ارز':list.map(k=>CUR[k].n).join(' و '),'openCurrencies()')}
     ${prefRow('pin','امنیت و قفل',pinEnabled()?'فعال':'غیرفعال','openSecurity()')}
     </div><div class="pref-group">
     ${prefRow('copy','پشتیبان و بازیابی',backup,'openBackups()')}
-    ${prefRow('link','اتصال به برنامه‌ها',bridgeOn()?(fxIssue?'نیاز به بررسی':'سرمایه'):'اختیاری','openConnections()')}
+    ${prefRow('link','اتصال به برنامه‌ها',bridgeOn()?(fxIssue?'نیاز به بررسی':'سرمایه'):fxStopped()?'متوقف':FxChannel.registered()?'نیاز به بررسی':'اختیاری','openConnections()')}
     ${prefRow('info','دربارهٔ برنامه',APP_VERSION,'openAbout()')}</div>`);
 }
 async function preferences(patch,redraw=true){
@@ -1001,17 +1002,154 @@ function openBackups(){
     <p class="dim">${at?'آخرین تهیهٔ فایل '+new Date(at).toLocaleString('fa-IR'):'فایل را در محلی امن نگه دارید.'}</p>
     <button class="btn pri" onclick="doBackup()">تهیهٔ فایل پشتیبان</button>
     <label class="btn" style="position:relative">بازیابی از فایل<input type="file" aria-label="بازیابی از فایل" accept=".json,application/json" onchange="restoreFile(this)" style="position:absolute;inset:0;opacity:0;width:100%"></label>
-    <h3 class="sec">پشتیبان آنلاین</h3>
+    <h3 class="sec">پشتیبان آنلاین</h3>${autoBackupControl()}
     <p class="dim" id="gh-status">${ghCfg().owner?esc(ghStatusText()):'پشتیبان خودکار فعال نیست.'}</p>
     ${ghOn()?`<button class="btn" onclick="ghBackup(false)" ${backupOn()?'':'disabled'}>پشتیبان رمزدار الآن</button><button class="btn" onclick="ghHist()">تاریخچه و بازیابی</button><div id="gh-hist"></div>`:''}
     <button class="btn" onclick="openGhSheet()">تنظیمات پیشرفتهٔ پشتیبان</button>`+prefBack);
 }
+// A user-initiated browser handoff. Only the designated hub window receives a port.
+const QuickLink=(()=>{
+ const app='Sarafi',gh='https://ahmadr59-ops.github.io';
+ const supported=location.origin===gh&&location.pathname.startsWith('/'+app+'-APP/') ||
+   app==='Amlak'&&location.origin==='https://amlak-ahmadr59.web.app';
+ const hub=location.origin===gh?gh+'/Sarmaye-APP/':'https://finational-managment.web.app/';
+ const origin=new URL(hub).origin;
+ let stop=null;
+ function start(){
+   const note=document.getElementById('link-setup');
+   const say=t=>{if(note)note.textContent=t;};
+   const fallback='اتصال سریع در دسترس نیست. از «اتصال با کد» استفاده کنید.';
+   if(!supported||window.top!==window||!window.MessageChannel)return say(fallback);
+   if(stop)stop();
+   const before=ghCfg(),dest=before.owner&&before.repo?(before.owner+'/'+before.repo).toLowerCase():'';
+   const needsToken=!ghOn();
+   const resume=app==='Sarafi'&&needsToken&&dest&&FxChannel.active(dest)||'';
+   const win=window.open(hub+'#approve-'+app,'_blank');
+   if(!win)return say(fallback);
+   let port,started=false,ended=false;
+   const end=(text='')=>{
+     ended=true;clearTimeout(timer);window.removeEventListener('message',hello);
+     window.removeEventListener('pagehide',cancel);port?.close();stop=null;if(text)say(text);
+   };
+   const cancel=()=>end();
+   const timer=setTimeout(()=>end('زمان تأیید پایان یافت. وضعیت اتصال را بررسی کنید.'),180000);
+   const valid=()=>!ended&&note?.isConnected&&document.getElementById('ov').classList.contains('on')&&
+       !writeBlocked&&before.token===ghCfg().token&&before.owner===ghCfg().owner&&before.repo===ghCfg().repo;
+   function hello(event){
+     if(event.origin!==origin||event.source!==win||event.data!=='suite-ready-'+app||port||!valid())return;
+     const channel=new MessageChannel();port=channel.port1;
+     port.onmessage=async({data})=>{
+       if(ended)return;
+       if(data?.result){
+         end(data.result==='ok'?'اتصال در سرمایه تأیید شد.':'اتصال کامل نشد. وضعیت هر دو برنامه را بررسی کنید.');
+         if(data.result==='ok')finishQuickLink();
+         return;
+       }
+       if(started||!valid()||!data||data.app!==app)return;
+       started=true;
+       try{
+         if(!/^[a-z0-9-]+\/[a-z0-9_.-]+$/i.test(data.dest)||dest&&dest!==data.dest||
+            (needsToken&&(!data.token||typeof data.token!=='string')))throw Error();
+         const [owner,repo]=data.dest.split('/');
+         // Retain the local backup password. It is never sent through this channel.
+         await acceptQuickLink({owner,repo,token:needsToken?data.token:before.token,pass:before.pass||''},data.code,valid,resume);
+         port.postMessage({ready:true});
+       }catch{port.postMessage({ready:false});end('اتصال کامل نشد. اینترنت و تنظیمات قبلی را بررسی کنید.');}
+     };
+     win.postMessage({app,dest,needsToken,resume},origin,[channel.port2]);
+   }
+   window.addEventListener('message',hello);window.addEventListener('pagehide',cancel);
+   stop=cancel;
+   say('در سرمایه، درخواست اتصال را تأیید کنید. اگر پنجره باز نشد، از «اتصال با کد» استفاده کنید.');
+ }
+ return {start,cancel(){stop?.();}};
+})();
+async function acceptQuickLink(c,key,valid,resume){
+ if(resume){
+   if(!valid()||__appLocked||restoring||ghBusy||fxRunning||ghRawCfg().enc||ghOn()||resume!==FxChannel.active(ghDest(c)))throw Error();
+   const ctx={cfg:c,stamp:ghStamp(),generation:ghGeneration,valid};
+   const l=await FxChannel.load(ghDest(c));
+   const read=await ghFetch(ctx,FxChannel.path(l,'proof'));
+   if(!read.ok||(await FxChannel.open(l,'proof',read.json())).purpose!=='pair')throw Error();
+   assertCurrent(ctx);
+   await persistGhCfg({...c,approved:true,share:true},valid);
+   return;
+ }
+ if(!/^FX1-[A-Za-z0-9_-]{43}$/.test(key)||!valid()||__appLocked||restoring||ghBusy||fxRunning||
+    FxChannel.registered()||!ghOn()&&(ghRawCfg().enc||ghRawCfg().token))throw Error();
+ const ctx={cfg:c,stamp:ghStamp(),generation:ghGeneration,valid};
+ await verifyPrivate(ctx);assertCurrent(ctx);
+ const dest=ghDest(c),l=await FxChannel.derive(key,dest);
+ const path=FxChannel.path(l,'proof');
+ const content=await FxChannel.seal(l,'proof',{purpose:'pair'});
+ const proof=await ghFetch(ctx,path,{method:'PUT',body:JSON.stringify({message:'FX pairing',content})});
+ if(!proof.ok)throw Error();
+ const read=await ghFetch(ctx,path);
+ if(!read.ok||(await FxChannel.open(l,'proof',read.json())).purpose!=='pair')throw Error();
+ assertCurrent(ctx);
+ if(FxChannel.registered())throw Error();
+ await persistGhCfg({...c,approved:true,share:true},valid);
+ const current=ghContext();
+ await FxChannel.bind(l,()=>{assertCurrent(current);return !FxChannel.registered();});
+ forgetFxBase();localStorage.removeItem('sarafi-fx-paused');
+ await syncFx(true);
+}
+function finishQuickLink(){
+ if($('link-setup')&&$('ov').classList.contains('on'))openConnections();
+ scheduleFxSync();
+}
+function fxToggle(){
+ if(fxRunning||ghBusy)return;
+ if(!ghOn()||!ghCfg().share){
+   if(!ghOn()&&(ghRawCfg().token||ghRawCfg().enc)){
+     openGhSheet('دسترسی قبلی را تأیید کنید. پیش از ذخیره، رمز بازیابی قبلی را نگه دارید.',true);return;
+   }
+   if(FxChannel.registered()&&(ghOn()||!ghRawCfg().session))return openGhSheet('',true);
+   return QuickLink.start();
+ }
+ if(!FxChannel.active(ghDest(ghCfg())))return QuickLink.start();
+ try{
+   if(fxStopped())localStorage.removeItem('sarafi-fx-paused');
+   else localStorage.setItem('sarafi-fx-paused','1');
+ }catch{return ntf('ذخیرهٔ وضعیت ممکن نشد.');}
+ clearTimeout(pubTimer);fxAgain=false;
+ openConnections();
+ if(!fxStopped())syncFx(true);
+}
+async function useExistingAccess(){
+ if(!ghOn()||__appLocked)return;
+ const ctx=ghContext();
+ try{
+   await verifyPrivate(ctx);assertCurrent(ctx);
+   await persistGhCfg({...ctx.cfg,share:true},()=>$('ov').classList.contains('on')&&!!$('link-setup'));
+   openConnections();$('fx-manual').open=true;
+ }catch{ntf('دسترسی تأیید نشد.');}
+}
+function fxState(){
+ const cfg=ghCfg(),known=FxChannel.registered();
+ const active=bridgeOn(),ref=FxChannel.active(ghDest(cfg));
+ const last=ref&&fxBase?.ref===ref&&fxBase.dest===ghDest(cfg)?fxBase.checked:0;
+ const text=fxRunning?'در حال بررسی…':!known?'هنوز متصل نشده':!ghOn()&&ghRawCfg().session?'دسترسی این نشست پایان یافته، برای تمدید کلید را بزنید.':!ghOn()||!ref||!cfg.share?'دسترسی را بررسی کنید':
+   fxStopped()?'متوقف در این دستگاه':navigator.onLine===false?'آفلاین':fxIssue?'نیاز به بررسی':
+   last?'تبادل خودکار روشن است':'در انتظار اولین گزارش';
+ return `<div class="link-row"><strong>اتصال به سرمایه</strong>
+   <button role="switch" type="button" aria-label="تبادل با سرمایه" aria-checked="${!!active}" onclick="fxToggle()" ${fxRunning?'disabled':''}></button></div>
+   <div class="link-state" role="status">${text}${last?`<small>آخرین تأیید گزارش · ${new Date(last).toLocaleString('fa-IR')}</small>`:''}
+   ${fxIssue&&active?`<small>${esc(fxIssue)}</small>`:''}</div>
+   ${active?`<button class="btn" onclick="syncFx(true)" ${fxRunning?'disabled':''}>همگام‌سازی اکنون</button>`:''}`;
+}
+function paintFxState(){
+ const node=$('fx-state');if(node?.isConnected)node.innerHTML=fxState();
+}
 function openConnections(){
-  openSheet(sheetHead('اتصال به برنامه‌ها')+`
-    <h3 class="sec">سرمایه</h3>
-    <p class="dim">تبادل اختیاری موجودی، پرداخت‌ها و خرج‌های ارزی با سرمایه از طریق مخزن خصوصی مشترک انجام می‌شود.</p>
-    ${ghOn()&&ghCfg().share?fxControls():'<p class="dim">برای شروع، در تنظیمات اتصال، تبادل با سرمایه را فعال کنید و کد اتصال بسازید.</p>'}
-    <button class="btn" onclick="openGhSheet()">تنظیمات اتصال</button>`+prefBack);
+ const known=FxChannel.registered();
+ openSheet(sheetHead('اتصال به برنامه‌ها')+`<div id="fx-state">${fxState()}</div>
+   ${!known?'<p class="dim">برای تبادل موجودی، خرج‌ها و انتقال‌های انتخابی، کلید را روشن و در سرمایه تأیید کنید.</p>':''}
+   ${!pinEnabled()?'<small class="dim">برای حفظ دسترسی پس از بستن صرافی، قفل برنامه را فعال کنید.</small>':''}
+   <p id="link-setup" role="status" class="dim"></p>
+   <details id="fx-manual" class="link-tools"><summary>${known?'جزئیات و تنظیمات پیشرفته':'اتصال با کد'}</summary>
+   ${ghOn()&&ghCfg().share?fxControls():ghOn()?'<button class="btn" onclick="useExistingAccess()">استفاده از دسترسی فعلی</button>':''}
+   <button class="btn" onclick="openGhSheet('',true)">دسترسی به مخزن خصوصی</button></details>`+prefBack);
 }
 function openAbout(){
   openSheet(sheetHead('دربارهٔ برنامه')+`<div class="start-card"><h2>صرافی</h2><p>دفتر شخصی خرید، فروش و نگهداری ارز</p><bdi>${APP_VERSION}</bdi><p class="credit" dir="ltr">Creator · Ahmad Rezazadeh</p></div>`+prefBack);
