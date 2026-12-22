@@ -1,7 +1,7 @@
 {
   "v": 2,
-  "updatedAt": "2026-12-22T19:31:40+03:30",
-  "updatedMs": 1797955300008,
+  "updatedAt": "2026-12-22T23:28:25+03:30",
+  "updatedMs": 1797969505407,
   "jalali": {
     "y": 1405,
     "m": 9,
@@ -10,82 +10,82 @@
   "jalaliText": "1405/10/01",
   "rates": {
     "USD": {
-      "toman": 289600,
+      "toman": 289500,
       "source": "TGJU",
-      "fetchedMs": 1797955300008,
+      "fetchedMs": 1797969505407,
       "stale": false,
       "proxy": false
     },
     "EUR": {
-      "toman": 310880,
+      "toman": 310700,
       "source": "TGJU",
-      "fetchedMs": 1797955300008,
+      "fetchedMs": 1797969505407,
       "stale": false,
       "proxy": false
     },
     "CNY": {
       "toman": 43240,
       "source": "TGJU",
-      "fetchedMs": 1797955300008,
+      "fetchedMs": 1797969505407,
       "stale": false,
       "proxy": false
     },
     "AED": {
-      "toman": 79095,
+      "toman": 79093,
       "source": "TGJU",
-      "fetchedMs": 1797955300008,
+      "fetchedMs": 1797969505407,
       "stale": false,
       "proxy": false
     },
     "TRY": {
       "toman": 5630,
       "source": "TGJU",
-      "fetchedMs": 1797955300008,
+      "fetchedMs": 1797969505407,
       "stale": false,
       "proxy": false
     },
     "GBP": {
-      "toman": 370960,
+      "toman": 370720,
       "source": "TGJU",
-      "fetchedMs": 1797955300008,
+      "fetchedMs": 1797969505407,
       "stale": false,
       "proxy": false
     },
     "CAD": {
-      "toman": 202130,
+      "toman": 202070,
       "source": "TGJU",
-      "fetchedMs": 1797955300008,
+      "fetchedMs": 1797969505407,
       "stale": false,
       "proxy": false
     },
     "GOLD18": {
-      "toman": 25058200,
+      "toman": 25036900,
       "source": "TGJU",
-      "fetchedMs": 1797955300008,
+      "fetchedMs": 1797969505407,
       "stale": false,
       "proxy": false
     },
     "SEKE": {
-      "toman": 252205000,
+      "toman": 252260000,
       "source": "TGJU",
-      "fetchedMs": 1797955300008,
+      "fetchedMs": 1797969505407,
       "stale": false,
       "proxy": false
     },
     "ONS": {
-      "usd": 3625.44,
+      "usd": 3593.79,
       "source": "TGJU",
-      "fetchedMs": 1797955300008,
+      "fetchedMs": 1797969505407,
       "stale": false,
       "proxy": false
     },
     "BTC": {
-      "usd": 45582,
+      "usd": 45487,
       "source": "TGJU",
-      "fetchedMs": 1797955300008,
+      "fetchedMs": 1797969505407,
       "stale": false,
       "proxy": false,
-      "toman": 13200547200
+      "toman": 13168486500
     }
   }
 }
